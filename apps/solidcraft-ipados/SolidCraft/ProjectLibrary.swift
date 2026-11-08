@@ -450,7 +450,7 @@ struct ProjectLibrary {
     let root: URL
     static let showBrowserOnLaunchKey = "SolidCraft.projects.showBrowserOnLaunch"
     static func showsBrowserOnLaunch(defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: showBrowserOnLaunchKey) as? Bool ?? true
+        defaults.object(forKey: showBrowserOnLaunchKey) as? Bool ?? false
     }
     static let maximumImportBytes: Int64 = 512 * 1024 * 1024
     static let nativeExtensions: Set<String> = ["sc", "solidcraft"]

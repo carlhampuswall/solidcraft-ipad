@@ -462,11 +462,12 @@ projection distinguishes unsaved edits from context changes. Model and Propertie
 panels start closed.
 Feature history has its own viewer; assembly placements remain in Model. Projects use
 the existing native container in private storage, autosave committed edits and
-restore the last project. Projects opens on every launch after the session is
-ready, including when restoring a saved project fails. **Tools → Show Projects
-on launch** (`SolidCraft.projects.showBrowserOnLaunch`, default true) restores
-the former direct-to-workspace launch when disabled. **Reopen last project on
-launch** independently controls which document is loaded behind the panel.
+restore the last project. The app opens directly into the workspace on launch
+and restart. **Settings → Projects → Show Projects on launch**
+(`SolidCraft.projects.showBrowserOnLaunch`, default false) keeps the previous
+automatic browser presentation available when enabled. The top Projects button
+opens the browser at any time. **Reopen last project on launch** independently
+controls which document is loaded into the workspace.
 
 Projects uses the library snapshot already read at startup, including after a
 failed document restore. The rows are populated and selectable before the sheet

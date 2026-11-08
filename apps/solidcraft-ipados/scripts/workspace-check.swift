@@ -1364,10 +1364,13 @@ struct WorkspaceChecks {
         defer { try? FileManager.default.removeItem(at: libraryRoot) }
         let library = ProjectLibrary(root: libraryRoot)
         guard let defaults = UserDefaults(suiteName: "SolidCraft-Projects-Check-" + UUID().uuidString) else { throw ProjectLibrary.failure("defaults_unavailable") }
-        try require(ProjectLibrary.showsBrowserOnLaunch(defaults: defaults), "Projects must open on launch by default")
+        try require(!ProjectLibrary.showsBrowserOnLaunch(defaults: defaults), "Projects must stay closed on launch by default")
+        defaults.set(true, forKey: ProjectLibrary.showBrowserOnLaunchKey)
+        try require(ProjectLibrary.showsBrowserOnLaunch(defaults: defaults), "opt-in Projects launch behaviour is not reachable")
         defaults.set(false, forKey: ProjectLibrary.showBrowserOnLaunchKey)
-        try require(!ProjectLibrary.showsBrowserOnLaunch(defaults: defaults), "previous launch behaviour is not reachable")
+        try require(!ProjectLibrary.showsBrowserOnLaunch(defaults: defaults), "disabled Projects launch preference was ignored")
         defaults.removeObject(forKey: ProjectLibrary.showBrowserOnLaunchKey)
+        try require(!ProjectLibrary.showsBrowserOnLaunch(defaults: defaults), "resetting the Projects launch preference did not restore direct-to-workspace launch")
         defer { defaults.removeObject(forKey: ProjectIconPreferences.key) }
         let iconPreferences = ProjectIconPreferences(defaults: defaults)
         let baseIcons = ProjectLibraryIcon.common + ProjectLibraryIcon.emojiChoices
