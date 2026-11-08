@@ -1,0 +1,6 @@
+{
+  "en": {
+    "ui.ipados.numeric_entry.popup_first": "Use numeric popup for value fields",
+    "ui.ipados.numeric_entry.popup_first_help": "Open the number pad first. Full keyboard remains available inside the popup."
+  }
+}

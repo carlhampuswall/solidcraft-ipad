@@ -2269,10 +2269,10 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                 }
                 form.onCancel = { [weak self] in self?.cancelModelling() }
                 form.onFocus = { [weak self] in self?.canvas.cancelInput(); self?.revealField(); self?.updateAvailability() }
-                form.onEditValue = form.compact && (!form.minimal || form.extrusionBar != nil) ? { [weak self] field, expression, source in
+                form.onEditValue = { [weak self] field, expression, source in
                     self?.presentModelValue(parameter: field.key, expression: expression, units: field.units ?? "",
                         name: ModellingText.label(field.label), source: source)
-                } : nil
+                }
                 form.onChange = { [weak self, weak form] in
                     self?.failure = nil; self?.updateStatus(); self?.layoutModelValue()
                     self?.modellingAutomaticPreview.cancel()
@@ -3477,7 +3477,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                 let heading = WorkspaceStyle.label(.body); heading.text = SketchText.text(name); properties.addArrangedSubview(heading)
             }
             let field = NumericExpressionEditor(expression: expression, units: units, showsActions: false,
-                                                label: fillet != nil || compactToolControls ? SketchText.text(name) : nil,
+                                                label: SketchText.text(name),
                                                 compact: fillet != nil || compactToolControls, inlineLabel: compactToolControls)
             field.onFocus = { [weak self] in self?.updateAvailability(); DispatchQueue.main.async { [weak self] in self?.revealField() } }
             properties.addArrangedSubview(field)
@@ -4348,6 +4348,12 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             .modelling: [dragResolution, automaticCut, automaticDepth, acceptOnTap, faceExtrude, sketchExtrude, edgeTools],
             .sketching: [], .projects: []
         ]
+        let popupFirst = NumericEntryPreference.popupFirst(UserDefaults.standard.object(forKey: NumericEntryPreference.key) as? Bool)
+        preferences[.workspace, default: []].append(UIAction(title: NumericText.text("popup_first"), subtitle: NumericText.text("popup_first_help"),
+                                    state: popupFirst ? .on : .off) { [weak self] _ in
+            UserDefaults.standard.set(!popupFirst, forKey: NumericEntryPreference.key)
+            self?.rebuildMenus()
+        })
         let restoreLastProject = UserDefaults.standard.object(forKey: "SolidCraft.projects.restoreLast") as? Bool ?? true
         let showProjectsOnLaunch = ProjectLibrary.showsBrowserOnLaunch()
         preferences[.projects, default: []].append(UIAction(title: ProjectText.text("show_on_launch"), state: showProjectsOnLaunch ? .on : .off) { [weak self] _ in
@@ -9599,6 +9605,9 @@ private extension FoundationController {
     func checkNumericEntryOnDevice() {
         let savedAppearance = appearance, savedCompact = compactInspector
         let savedToolControls = compactToolControls
+        let savedTuckOptions = tuckExtrudeOptions
+        let savedPopupPreference = UserDefaults.standard.object(forKey: NumericEntryPreference.key)
+        UserDefaults.standard.set(true, forKey: NumericEntryPreference.key)
         compactInspector = true
         var issues: [String] = []
         var finished = false
@@ -9610,10 +9619,14 @@ private extension FoundationController {
         func finish() {
             guard !finished else { return }; finished = true
             compactToolControls = savedToolControls
+            tuckExtrudeOptions = savedTuckOptions
+            UserDefaults.standard.set(savedPopupPreference, forKey: NumericEntryPreference.key)
             appearance = savedAppearance; compactInspector = savedCompact; applyAppearance()
             do {
                 let directory = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 let report: [String: Any] = ["issues": issues, "passed": issues.isEmpty,
+                    "candidate": Bundle.main.object(forInfoDictionaryKey: "SolidCraftCandidate") as? String ?? "unknown",
+                    "completedAt": ISO8601DateFormatter().string(from: Date()),
                     "coverage": "Real UIKit/engine; synthetic text, layout and Return; no physical Pencil/VoiceOver claim"]
                 try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
                     .write(to: directory.appendingPathComponent("numeric-entry-check.json"), options: .atomic)
@@ -9717,6 +9730,7 @@ private extension FoundationController {
             }
         }
         func applyTransform(rotate: Bool) {
+            compactToolControls = !rotate
             let commands: [(String, [String: Any])] = [("file.new", [:]), ("sketch.create", ["plane": "XY"]),
                 ("sketch.line", ["points": [[0, 0], [20, 0]], "infer": false, "connect": false]), ("tool.set", ["tool": "select"])]
             func prepare(_ index: Int) {
@@ -9728,8 +9742,22 @@ private extension FoundationController {
                         guard let input = self.transformEditors.first(where: { $0.name == (rotate ? "angle" : "delta_x") })?.editor.field else {
                             issues.append("missing transform expression"); finish(); return
                         }
-                        input.text = rotate ? "30 deg" : "5 mm"; input.sendActions(for: .editingChanged)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                        func acceptValue() {
+                            _ = input.becomeFirstResponder()
+                            wait("transform numeric popup", { (self.presentedViewController as? NumericValueEditorController)?.editor.field.isFirstResponder == true }) {
+                                guard let popup = self.presentedViewController as? NumericValueEditorController else { issues.append("missing transform popup"); finish(); return }
+                                check(popup.editor.panelKeypadVisible && !input.isFirstResponder, "transform opened the native keyboard first")
+                                check(popup.editor.field.inputView != nil && popup.editor.field.inputAccessoryView == nil, "transform popup opened a software keyboard")
+                                capture(rotate ? "rotate-numeric-popup" : "move-numeric-popup")
+                                popup.editor.field.text = rotate ? "30 deg" : "5 mm"
+                                popup.editor.actionFooter.apply.sendActions(for: .touchUpInside)
+                                wait("transform value accepted", { self.presentedViewController == nil }) {
+                                    check(input.text == (rotate ? "30 deg" : "5 mm"), "popup did not update its transform field")
+                                    finishValue()
+                                }
+                            }
+                        }
+                        func finishValue() {
                             check(!self.transformBusy && !self.canvas.displayingPreview && self.state?.geometry_revision == revision,
                                   "typing a transform evaluated geometry before Apply")
                             input.text = rotate ? "60 deg" : "7 mm"; input.sendActions(for: .editingChanged)
@@ -9737,6 +9765,21 @@ private extension FoundationController {
                             wait("transform Apply", { self.transformDraft == nil && self.state?.geometry_revision != revision }) {
                                 capture(rotate ? "applied-rotate" : "applied-move")
                                 if rotate { layoutVariants(); finish() } else { applyTransform(rotate: true) }
+                            }
+                        }
+                        let original = input.text
+                        _ = input.becomeFirstResponder()
+                        wait("transform popup to cancel", { (self.presentedViewController as? NumericValueEditorController)?.editor.field.isFirstResponder == true }) {
+                            guard let popup = self.presentedViewController as? NumericValueEditorController else { issues.append("missing cancellable transform popup"); finish(); return }
+                            popup.editor.field.text = "999"
+                            popup.editor.actionFooter.cancel.sendActions(for: .touchUpInside)
+                            wait("transform value cancelled", { self.presentedViewController == nil }) {
+                                check(input.text == original && self.state?.geometry_revision == revision, "cancelling a value changed its transform")
+                                UserDefaults.standard.set(false, forKey: NumericEntryPreference.key)
+                                check(input.becomeFirstResponder() && input.inputView == nil, "legacy native keyboard preference did not focus the inline field")
+                                input.resignFirstResponder()
+                                UserDefaults.standard.set(true, forKey: NumericEntryPreference.key)
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { acceptValue() }
                             }
                         }
                     }
@@ -9749,9 +9792,10 @@ private extension FoundationController {
             }
             prepare(0)
         }
-        func inspectorEntry() {
-            // The full compact inspector opens the keypad from a distance field.
-            compactToolControls = false
+        func inspectorEntry(_ variant: Int = 0) {
+            guard variant < 3 else { directModellingApply(inPopup: false); return }
+            // Cover full compact, minimal and expanded inspector value rows.
+            compactInspector = variant != 2; compactToolControls = variant == 1; tuckExtrudeOptions = false
             let revision = self.state?.geometry_revision
             self.beginModelling(operation: "solid.extrude", initialParams: [
                 "profile": .object(["faces": .array([.array([.number(10), .number(4), .number(35)])]), "face_body": .string("Post")]),
@@ -9777,7 +9821,8 @@ private extension FoundationController {
                         self.updateAvailability()
                         check(find(choiceID, in: popup.view) === originalChoice, "workspace layout rebuilt the numeric popup choices")
                     }
-                    capture("inspector-entry")
+                    check(field.inputView == nil && !field.isFirstResponder && popup.editor.field.inputView != nil, "inspector raised native input before its popup")
+                    capture("inspector-entry-\(variant)")
                     check(find("workspace-numeric-preview", in: popup.view) == nil && find("workspace-model-preview", in: self.inspectorPanel) == nil, "manual Preview button remains visible")
                     wait("inspector ready", { !popup.editor.busy }) {
                         check(popup.editor.actionFooter.apply.isEnabled, "inspector Apply unavailable")
@@ -9791,7 +9836,7 @@ private extension FoundationController {
                             popup.editor.actionFooter.cancel.sendActions(for: .touchUpInside)
                             wait("inspector cancel", { !self.modellingEditing && self.presentedViewController == nil }) {
                                 check(self.state?.geometry_revision == revision, "cancelling inspector entry changed geometry")
-                                directModellingApply(inPopup: false)
+                                inspectorEntry(variant + 1)
                             }
                         }
                     }
@@ -10585,16 +10630,18 @@ private extension FoundationController {
                         guard !apply.isEnabled else { self.assemblyCheckFail("reference refresh reused preview"); return }
                         form.contextRefreshDiscarded()
                         self.assemblyCheckWrite("PASS raw edit/reference refresh invalidate Apply")
-                        let popupEntry = form.onEditValue
-                        form.onEditValue = nil // Exercise the retained direct/full-keyboard field path.
-                        guard distance.becomeFirstResponder() else { self.assemblyCheckFail("distance did not accept keyboard focus"); return }
+                        let popupPreference = UserDefaults.standard.object(forKey: NumericEntryPreference.key)
+                        UserDefaults.standard.set(false, forKey: NumericEntryPreference.key)
+                        let focused = distance.becomeFirstResponder()
+                        UserDefaults.standard.set(popupPreference, forKey: NumericEntryPreference.key)
+                        guard focused else { self.assemblyCheckFail("distance did not accept keyboard focus"); return }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                             guard form.textEntryActive, let keyboard = self.keyboardTop else {
                                 self.assemblyCheckFail("keyboard focus or frame notification missing"); return
                             }
                             self.assemblyCheckWrite("PASS actual field focus; observed keyboard boundary y=\(keyboard)")
                             guard verifyFooter("keyboard") else { return }
-                            capture("keyboard"); form.endEditing(true); form.onEditValue = popupEntry
+                            capture("keyboard"); form.endEditing(true)
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                                 form.editExpression("distance", expression: "5 mm")
                                 guard let subtract = find("workspace-model-inline-operation-3", in: form) as? UIButton else {

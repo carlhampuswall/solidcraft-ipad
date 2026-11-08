@@ -10,6 +10,20 @@ the full-gate examples below are for a later explicit full-test request.
 
 ## Compact tool controls
 
+Numeric value fields open the numeric popup first in every inspector layout,
+including sketch Move, Copy, Rotate, Offset and the manual Fillet form. Tap
+**ABC** inside the popup for native text entry; **123** in the
+keyboard accessory returns to the numeric pad without losing the expression.
+Accepting a sketch transform value updates its row; the form's **Apply** runs
+the transform. **Settings > Workspace > Use numeric popup for value fields**
+retains direct native keyboard entry when disabled.
+
+The Debug `--numeric-entry-check` covers compact, minimal and expanded modelling
+fields, compact Move and expanded Rotate fields, cancelling and accepting a value,
+the compatibility preference and switching between the popup and native keyboard.
+It uses disposable fixtures and synthetic UIKit actions on a reserved physical
+iPad, writing `numeric-entry-check.json` and `numeric-entry-*.png` to Documents.
+
 Selecting a face or sketch region starts Extrude immediately. With compact
 controls and on-model handles enabled in the floating workspace, drag the arrow
 or tap its distance to edit the depth. The result button follows the handle.

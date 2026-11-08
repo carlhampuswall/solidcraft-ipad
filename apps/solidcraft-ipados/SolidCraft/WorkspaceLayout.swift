@@ -200,6 +200,11 @@ enum InspectorPresentation {
     }
 }
 
+enum NumericEntryPreference {
+    static let key = "SolidCraft.workspace.numericPopupFirst"
+    static func popupFirst(_ stored: Bool?) -> Bool { stored ?? true }
+}
+
 /// Validation belongs to an exact draft revision, including an edit away and
 /// back to identical text. This is presentation state, never an evaluator.
 struct NumericDraftValidation {

@@ -1486,11 +1486,14 @@ final class NumericExpressionEditor: UIStackView, UITextFieldDelegate {
     var onLayoutChange: (() -> Void)?
     private var usesNumericKeyboard = false
     private let panelInput: Bool
+    private let entryUnits: String
+    private let entryLabel: String
     private let padArea = UIStackView()
     private let padUnits = UIStackView()
     private var keypad: ExpressionKeypad?
     private var closeButton: WorkspaceButton?
     private let suppressedInput = UIInputView(frame: .zero, inputViewStyle: .default)
+    private weak var valueEntry: NumericValueEditorController?
     var onRequestEntry: (() -> Bool)?
     var panelKeypadVisible: Bool { !readOnly && panelInput && !padArea.isHidden }
 
@@ -1501,6 +1504,8 @@ final class NumericExpressionEditor: UIStackView, UITextFieldDelegate {
         actionFooter = NumericEditorActions()
         self.showsActions = showsActions
         panelInput = numericKeyboard
+        entryUnits = units
+        entryLabel = label ?? WorkspaceStyle.text("expression")
         super.init(frame: .zero)
         axis = .vertical; spacing = numericKeyboard ? 8 : (compact ? 6 : WorkspaceStyle.spacing)
         let heading = WorkspaceStyle.label(numericKeyboard ? .title2 : (compact ? .caption1 : .headline), secondary: compact)
@@ -1604,6 +1609,7 @@ final class NumericExpressionEditor: UIStackView, UITextFieldDelegate {
     }
     required init(coder: NSCoder) {
         readOnly = false; actionFooter = NumericEditorActions(); showsActions = false; panelInput = false
+        entryUnits = ""; entryLabel = ""
         super.init(coder: coder)
     }
     private func makeAccessory() -> ExpressionAccessory {
@@ -1708,11 +1714,43 @@ final class NumericExpressionEditor: UIStackView, UITextFieldDelegate {
         field.inputAccessoryView?.overrideUserInterfaceStyle = style
         updateFieldOutline()
     }
+    /// Inline value rows use the same popup as dimensions. Accepting a value
+    /// updates the row; the owning form still applies its command explicitly.
+    private func presentValueEntry() {
+        guard window != nil, valueEntry == nil else { return }
+        var responder: UIResponder? = self
+        while let current = responder, !(current is UIViewController) { responder = current.next }
+        guard let presenter = responder as? UIViewController, presenter.presentedViewController == nil else { return }
+        let controller = NumericValueEditorController(expression: field.text ?? "", units: entryUnits, name: entryLabel)
+        controller.overrideUserInterfaceStyle = traitCollection.userInterfaceStyle
+        controller.editor.onApply = { [weak self, weak controller] expression in
+            guard let self, self.window != nil, self.field.isEnabled else { return }
+            self.field.text = expression
+            self.field.sendActions(for: .editingChanged)
+            controller?.dismiss(animated: true)
+        }
+        controller.editor.onCancel = { [weak controller] in controller?.dismiss(animated: true) }
+        if let popover = controller.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = field.convert(field.bounds, to: presenter.view)
+            popover.permittedArrowDirections = [.up, .down, .left, .right]
+        }
+        valueEntry = controller
+        presenter.present(controller, animated: true)
+    }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { valueEntry?.dismiss(animated: false) }
+    }
     func textFieldShouldBeginEditing(_ textField: UITextField) -> Bool {
-        guard !readOnly else { return false }
-        if !panelInput, onRequestEntry?() == true { return false }
+        guard !readOnly, !committing else { return false }
+        if !panelInput, NumericEntryPreference.popupFirst(UserDefaults.standard.object(forKey: NumericEntryPreference.key) as? Bool) {
+            if let onRequestEntry { _ = onRequestEntry() }
+            else { presentValueEntry() }
+            return false
+        }
         if panelInput && usesNumericKeyboard { padArea.isHidden = false }
-        return !committing
+        return true
     }
     func textFieldDidBeginEditing(_ textField: UITextField) { updateFieldOutline(); onFocus?() }
     func textFieldDidEndEditing(_ textField: UITextField) { updateFieldOutline() }

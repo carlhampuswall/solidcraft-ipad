@@ -1206,6 +1206,9 @@ struct WorkspaceChecks {
         debouncer.schedule { previewValues.append(4) }
         queuedPreviews.forEach { $0.perform() }
         try require(previewValues == [2, 4], "a new draft could not preview after cancellation")
+        try require(NumericEntryPreference.popupFirst(nil), "numeric fields must open the popup by default")
+        try require(NumericEntryPreference.popupFirst(true), "saved numeric popup preference was ignored")
+        try require(!NumericEntryPreference.popupFirst(false), "native keyboard compatibility preference was ignored")
         var numericDraft = NumericDraftValidation()
         try require(!numericDraft.isValidated, "a new numeric draft was already validated")
         let originalNumericRevision = numericDraft.revision
