@@ -82,6 +82,9 @@ fn appearance_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>>
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let destination = std::env::args().nth(1).ok_or("usage: render_proof OUTPUT.png")?;
+    if std::env::args().nth(2).as_deref() == Some("--sketch-finish-orbit") {
+        return sketch_finish_orbit_proof(&destination);
+    }
     if std::env::args().nth(2).as_deref() == Some("--sketch-snapping") {
         return sketch_snapping_proof(&destination);
     }
@@ -908,8 +911,61 @@ fn projected_profile_proof(destination: &str) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-/// Real native finger routing after panning a top view. Captures the original and
-/// corrected orbit with the shared GPU; no UIKit or device input is simulated.
+/// Reopen a horizontal sketch and capture one-finger orbit after Finish.
+fn sketch_finish_orbit_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut engine = SessionAdapter::new();
+    let mut view = Viewport::default();
+    view.set_metrics(ViewportMetrics { width_points: 960., height_points: 640., scale: 1., origin_points: [0.; 2] })?;
+    view.begin_update(1);
+    view.install(1, engine.snapshot()?);
+    let sketch = engine.execute("sketch.create", json!({"plane":"XY"}))?.value["sketch"].clone();
+    engine.execute("sketch.rectangle.two_point", json!({"p0":[-30,-20],"p1":[30,20]}))?;
+    engine.execute("sketch.finish", json!({}))?;
+    engine.execute("solid.extrude", json!({"sketch":sketch,"distance":15,"body":"Block"}))?;
+    view.begin_update(2);
+    view.install(2, engine.snapshot()?);
+    view.command("view.fit", &json!({}))?;
+    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
+        let frame = view.snapshot().ok_or("missing sketch orbit frame")?;
+        let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&frame, &capturer, 960, 640)?;
+        let path = destination.replace(".png", &format!("-{stage}.png"));
+        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("sketch orbit PNG")?)?;
+        println!("{stage}: {path}");
+        Ok(())
+    };
+    capture(&view, "before-edit")?;
+    engine.execute("sketch.edit", json!({"sketch":sketch}))?;
+    view.begin_update(3);
+    view.install(3, engine.snapshot()?);
+    capture(&view, "editing")?;
+    engine.execute("sketch.finish", json!({}))?;
+    view.begin_update(4);
+    view.install(4, engine.snapshot()?);
+    capture(&view, "finished")?;
+    for (id, delta, stage) in [(1, [0., -75.], "vertical-drag"), (2, [75., 0.], "horizontal-drag")] {
+        for (phase, offset, timestamp) in [(InputPhase::Began, [0., 0.], 1.), (InputPhase::Moved, delta, 2.), (InputPhase::Ended, delta, 3.)] {
+            let report = view.diagnostic();
+            let [x, y] = [800. + offset[0], 500. + offset[1]];
+            view.input(serde_json::from_value(json!({
+                "source":"finger","phase":phase,"id":id,"timestamp":timestamp,
+                "x_points":x,"y_points":y,"x_pixels":x,"y_pixels":y,"scale":1.,
+                "document_id":report["document_id"],"geometry_revision":report["geometry_revision"],
+                "viewport_epoch":report["viewport_epoch"],"camera_epoch":report["camera_epoch"]
+            }))?)?;
+        }
+        capture(&view, stage)?;
+    }
+    let camera = view.snapshot().ok_or("missing final sketch orbit frame")?.camera;
+    println!("final camera roll: {:.6} degrees", camera.roll.to_degrees());
+    if camera.roll.abs() > 1e-10 || camera.basis().1.dot(camera.up_dir()) <= 0. {
+        return Err("finishing a sketch left one-finger orbit tilted".into());
+    }
+    println!("PASS: create, edit, Finish, vertical and horizontal finger drags retain an upright orbit. Synthetic input and macOS GPU only.");
+    Ok(())
+}
+
+/// Real native finger routing after panning a top view, captured on the Mac GPU.
 fn orbit_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut engine = SessionAdapter::new();
     let model = engine.proof()?;

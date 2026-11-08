@@ -2976,6 +2976,80 @@ fn one_finger_changes_yaw_and_pitch_without_adding_roll_from_every_view() {
 }
 
 #[test]
+fn finishing_and_reopening_horizontal_sketches_keep_one_finger_orbit_upright() {
+    use solidcraft_render::{Camera, UpAxis};
+
+    for (up, plane_name, flip) in [(UpAxis::Z, "XY", false), (UpAxis::Z, "XY", true), (UpAxis::Y, "XZ", false), (UpAxis::Y, "XZ", true)] {
+        for yaw in [-2.4, -std::f64::consts::FRAC_PI_4, 0.0, 1.8] {
+            let mut engine = SessionAdapter::new();
+            let mut view = Viewport::default();
+            view.set_metrics(metrics(800., 600., 2.)).unwrap();
+            view.begin_update(1);
+            assert!(view.install(1, engine.snapshot().unwrap()));
+            view.camera = Camera { up, yaw, roll: 0.6, ..Camera::default() };
+            let sketch = engine.execute("sketch.create", json!({"plane":plane_name,"flip":flip})).unwrap().value["sketch"].clone();
+            engine.execute("sketch.rectangle.two_point", json!({"p0":[-20,-10],"p1":[20,10]})).unwrap();
+            for pass in 0..2 {
+                if pass > 0 {
+                    engine.execute("sketch.edit", json!({"sketch":sketch})).unwrap();
+                }
+                let generation = 2 + pass * 2;
+                view.begin_update(generation);
+                assert!(view.install(generation, engine.snapshot().unwrap()));
+                let plane = view.model.as_ref().unwrap().sketch_plane.unwrap();
+                let (right, screen_up, back) = view.camera.basis();
+                assert!(right.dot(plane.x) > 1. - 1e-10, "sketch X must remain horizontal");
+                assert!(screen_up.dot(plane.y) > 1. - 1e-10, "sketch Y must remain vertical");
+                assert!(back.dot(plane.normal()) > 1. - 1e-10);
+                let aligned = view.camera;
+                engine.execute("sketch.finish", json!({})).unwrap();
+                view.begin_update(generation + 1);
+                assert!(view.install(generation + 1, engine.snapshot().unwrap()));
+                assert!(!view.planar, "Finish must release the planar input lock");
+                assert_eq!(view.camera, aligned, "Finish must not jump the camera");
+                assert!(view.camera.roll.abs() < 1e-10, "sketch alignment left hidden roll: {up:?}, {yaw}, pass {pass}: {:?}", view.camera);
+                let finished = view.camera;
+                let history = engine.session.undo.len();
+                for delta in [[20., 0.], [0., -20. * plane.normal().dot(view.camera.up_dir())]] {
+                    view.camera = finished;
+                    let start = [700., 500.];
+                    let end = [start[0] + delta[0], start[1] + delta[1]];
+                    feed(&mut view, InputSource::Finger, InputPhase::Began, 1, start, 1.);
+                    feed(&mut view, InputSource::Finger, InputPhase::Moved, 1, end, 2.);
+                    feed(&mut view, InputSource::Finger, InputPhase::Ended, 1, end, 3.);
+                    let moved = view.camera.eye() - finished.eye();
+                    if delta[0] != 0. {
+                        assert!(moved.dot(right) * delta[0] < 0., "horizontal orbit must follow the finger");
+                    } else {
+                        assert!(moved.dot(screen_up) * delta[1] > 0., "vertical orbit must follow the finger");
+                        assert!(moved.dot(right).abs() < 1e-8, "vertical orbit must not drift sideways");
+                    }
+                    assert!(view.camera.roll.abs() < 1e-10);
+                    assert!(view.camera.basis().0.dot(view.camera.up_dir()).abs() < 1e-10, "orbit must keep the horizon level");
+                    assert_eq!(view.diagnostic()["input"]["contacts"], 0);
+                }
+                assert_eq!(engine.session.undo.len(), history, "navigation must not change sketch history");
+            }
+            engine.execute("sketch.edit", json!({"sketch":sketch})).unwrap();
+            view.begin_update(6);
+            assert!(view.install(6, engine.snapshot().unwrap()));
+            view.command("view.sketch_rotation_snap", &json!({"enabled":false})).unwrap();
+            feed(&mut view, InputSource::Finger, InputPhase::Began, 1, [300., 300.], 1.);
+            feed(&mut view, InputSource::Finger, InputPhase::Began, 2, [500., 300.], 1.1);
+            feed(&mut view, InputSource::Finger, InputPhase::Moved, 2, [480., 380.], 2.);
+            feed(&mut view, InputSource::Finger, InputPhase::Ended, 2, [480., 380.], 3.);
+            feed(&mut view, InputSource::Finger, InputPhase::Ended, 1, [300., 300.], 3.1);
+            let twisted = view.camera;
+            assert!(twisted.roll.abs() > 0.1, "intentional two-finger rotation still works");
+            engine.execute("sketch.finish", json!({})).unwrap();
+            view.begin_update(7);
+            assert!(view.install(7, engine.snapshot().unwrap()));
+            assert_eq!(view.camera, twisted, "Finish must preserve intentional two-finger rotation");
+        }
+    }
+}
+
+#[test]
 fn successive_one_finger_drags_keep_the_horizon_level() {
     let mut view = Viewport::default();
     view.set_metrics(metrics(800., 600., 2.)).unwrap();

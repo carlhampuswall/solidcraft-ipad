@@ -1349,6 +1349,13 @@ impl Viewport {
 
     fn align_sketch_plane(&mut self, plane: Plane) {
         self.camera = self.camera.looking_from(plane.normal());
+        let normal = self.camera.to_frame(plane.normal());
+        if normal.x.hypot(normal.y) < 1e-6 {
+            // At a pole, choose heading from sketch X instead of compensating
+            // an arbitrary previous heading with roll that survives Finish.
+            let x = self.camera.to_frame(plane.x);
+            self.camera.yaw = (-x.y).atan2(x.x);
+        }
         let (right, up, _) = self.camera.basis();
         self.camera.roll_by(plane.x.dot(up).atan2(plane.x.dot(right)));
         self.camera.target = plane.origin;
