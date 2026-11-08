@@ -679,19 +679,32 @@ final class WorkspaceStatusLabel: UILabel {
 
 final class ContextualRailScrollView: UIScrollView {
     private let iconColumn = UIView()
+    private let optionsSurface = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        WorkspaceStyle.floatingSurface(iconColumn)
         iconColumn.isUserInteractionEnabled = false
         iconColumn.accessibilityIdentifier = "workspace-rail-column"
         addSubview(iconColumn)
+        WorkspaceStyle.floatingSurface(optionsSurface)
+        optionsSurface.accessibilityIdentifier = "workspace-extrude-options-surface"
+        iconColumn.addSubview(optionsSurface)
     }
     required init?(coder: NSCoder) { nil }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         iconColumn.frame = CGRect(origin: bounds.origin, size: CGSize(width: min(WorkspaceStyle.touch, bounds.width), height: bounds.height))
+        // Apply and Cancel own their surfaces; only the intervening options share one.
+        let bar = subviews.compactMap { $0 as? UIStackView }.first
+        bar?.layoutIfNeeded()
+        let options = bar?.arrangedSubviews.dropFirst().dropLast().filter { !$0.isHidden } ?? []
+        let frames = options.map { $0.convert($0.bounds, to: iconColumn) }
+        optionsSurface.isHidden = frames.isEmpty
+        let group = frames.reduce(CGRect.null) { $0.union($1) }
+        if !group.isNull {
+            optionsSurface.frame = CGRect(x: 0, y: group.minY, width: iconColumn.bounds.width, height: group.height)
+        }
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -710,14 +723,16 @@ private final class RailButtonContent: UIView {
     private let gap: CGFloat = 6
     private let inset: CGFloat = 9
     private let separateIconSurface: Bool
+    private let outlinesIconSurface: Bool
     private let glyphTint: UIColor
     var sharedIconSurface = false
     private var captionVisible = true
     private var requestedCaptionVisible = true
     private var mirrored = false
 
-    init(title: String, tint: UIColor, separateIconSurface: Bool = false) {
+    init(title: String, tint: UIColor, separateIconSurface: Bool = false, outlinesIconSurface: Bool = true) {
         self.separateIconSurface = separateIconSurface
+        self.outlinesIconSurface = outlinesIconSurface
         glyphTint = tint
         super.init(frame: .zero)
         isUserInteractionEnabled = false; accessibilityElementsHidden = true
@@ -774,7 +789,7 @@ private final class RailButtonContent: UIView {
         iconSurface.backgroundColor = selected || highlighted ? WorkspaceStyle.selectedToolSurface : WorkspaceStyle.surface
         iconSurface.layer.borderColor = (diagnostic.map(FeatureDiagnosticStyle.color) ??
             (selected || history && enabled ? WorkspaceStyle.accent : WorkspaceStyle.separator)).resolvedColor(with: traitCollection).cgColor
-        iconSurface.layer.borderWidth = diagnostic == nil ? 0.5 : 2
+        iconSurface.layer.borderWidth = diagnostic == nil ? (outlinesIconSurface ? 0.5 : 0) : 2
         if sharedIconSurface && !selected && !highlighted && diagnostic == nil {
             iconSurface.backgroundColor = .clear
             iconSurface.layer.borderWidth = 0
@@ -991,8 +1006,9 @@ final class WorkspaceButton: MenuChoiceButton {
         contentVerticalAlignment = .center
         refreshIcon()
     }
-    func separateRailCaption(tint: UIColor = WorkspaceStyle.foreground) {
-        let content = RailButtonContent(title: fullTitle, tint: tint, separateIconSurface: true)
+    func separateRailCaption(tint: UIColor = WorkspaceStyle.foreground, sharedSurface: Bool = false) {
+        let content = RailButtonContent(title: fullTitle, tint: tint, separateIconSurface: true, outlinesIconSurface: !sharedSurface)
+        content.sharedIconSurface = sharedSurface
         content.showCaption(ToolLabels.current && !isHistoryAction, mirrored: false)
         railContent = content
         automaticallyUpdatesConfiguration = false
@@ -2355,11 +2371,11 @@ final class ModellingInspector: UIStackView {
             otherOptionsButton.showsMenuAsPrimaryAction = true
             otherOptionsButton.accessibilityIdentifier = "workspace-extrude-more"
             let bar = UIStackView(arrangedSubviews: [apply, directionButton, targetsButton, otherOptionsButton, cancel])
-            bar.axis = .vertical; bar.alignment = .fill; bar.spacing = 2
+            bar.axis = .vertical; bar.alignment = .fill; bar.spacing = 8
             apply.separateRailCaption(tint: WorkspaceStyle.accent)
             cancel.systemArtwork("xmark")
             cancel.separateRailCaption(tint: WorkspaceStyle.error)
-            for button in [directionButton, targetsButton, otherOptionsButton] { button.separateRailCaption() }
+            for button in [directionButton, targetsButton, otherOptionsButton] { button.separateRailCaption(sharedSurface: true) }
             extrusionBar = bar
             let result = WorkspaceButton(ModellingText.text("field.operation"), action: {})
             result.toolVariants(true)
