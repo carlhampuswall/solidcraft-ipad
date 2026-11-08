@@ -1,5 +1,8 @@
 //! Live source selection for existing extrusions; all geometry edits use engine commands.
+use std::{collections::BTreeSet, sync::Arc};
+
 use serde_json::{Value, json};
+use solidcore_record::Vec3;
 use solidcraft_engine::geom::prelude::*;
 use solidcraft_engine::{
     Sel,
@@ -7,6 +10,12 @@ use solidcraft_engine::{
 };
 
 use crate::{AdapterError, ModelEdit, SessionAdapter, error};
+
+/// World-space display strokes from the source, shared across depth changes.
+pub(crate) struct ExtrusionOutline {
+    pub source: Value,
+    pub paths: Vec<Vec<Vec3>>,
+}
 
 fn profile_selection(value: &Value) -> Option<ProfileSel> {
     serde_json::from_value(value.clone()).ok().or_else(|| {
@@ -27,6 +36,64 @@ fn profile_selection(value: &Value) -> Option<ProfileSel> {
 }
 
 impl SessionAdapter {
+    /// Resolve source references on the engine worker. The viewport only translates
+    /// these strokes. Unusual or oversized profiles keep the ordinary exact preview.
+    pub(crate) fn extrusion_outline(&self, edit: &ModelEdit) -> Option<Arc<ExtrusionOutline>> {
+        let handle = edit.handle.as_ref()?;
+        if !(edit.operation == "solid.extrude" || handle.parameter == "extent.distance") {
+            return None;
+        }
+        let source = edit.params.get("profile")?;
+        let world = if let Some(feature) = edit.feature {
+            Arc::new(solidcraft_engine::doc::world_state(&self.session.placed_document(), &self.session.model.state_before(feature)).ok()?)
+        } else {
+            self.session.world_state().ok()?
+        };
+        if !world.bodies.iter().any(|body| self.session.body_visible(&body.name)) {
+            return None;
+        }
+        let mut paths = Vec::new();
+        let mut remaining = 8192usize;
+        if let Some(points) = source["faces"].as_array() {
+            if points.is_empty() || points.len() > 256 {
+                return None;
+            }
+            let body = world.body(source["face_body"].as_str()?)?;
+            let mut faces = BTreeSet::new();
+            for point in points {
+                let point: Vec3 = serde_json::from_value(point.clone()).ok()?;
+                let index = solidcraft_engine::doc::appearance::face_index_at(body, point)?;
+                let plane = body.body.planar_face(index)?;
+                if plane.normal().dot(handle.normal).abs() < 1. - 1e-8 || (point - handle.origin).dot(handle.normal).abs() > 1e-5 {
+                    return None;
+                }
+                faces.insert(u32::try_from(index).ok()?);
+            }
+            let mesh = body.mesh();
+            for (edge, adjacent) in mesh.edges.iter().zip(&mesh.edge_faces) {
+                if adjacent.iter().filter(|face| faces.contains(face)).count() == 1 {
+                    remaining = remaining.checked_sub(edge.len())?;
+                    paths.push(edge.clone());
+                }
+            }
+        } else {
+            let sketch = world.sketch(source["sketch"].as_u64()?)?;
+            let indices = profile_selection_indices(sketch, &profile_selection(&source["profiles"])?).ok()?;
+            for index in indices {
+                let region = &sketch.profiles.get(index)?.region;
+                for boundary in std::iter::once(&region.outer).chain(&region.holes) {
+                    for segment in &boundary.segs {
+                        let points = segment.polyline(1e-2);
+                        remaining = remaining.checked_sub(points.len())?;
+                        paths.push(points.into_iter().map(|p| sketch.plane.to_world(p)).collect());
+                    }
+                }
+            }
+        }
+        paths.retain(|path| path.len() >= 2);
+        (!paths.is_empty()).then(|| Arc::new(ExtrusionOutline { source: source.clone(), paths }))
+    }
+
     pub(crate) fn replaces_extrusion_profile(&self, edit: &ModelEdit, params: &Value) -> bool {
         let Some(feature) = edit.feature.and_then(|id| self.session.doc.feature(id)) else { return false };
         let FeatureKind::Extrude { sketch, .. } = &feature.kind else { return false };

@@ -455,6 +455,9 @@ impl Viewport {
         self.contacts.radius_tool
     }
     pub(crate) fn display_model(&self) -> Option<&Arc<SceneSnapshot>> {
+        if let Some((edit, _)) = self.extrusion_drag_outline() {
+            return edit.input_source.as_ref().or(self.model.as_ref());
+        }
         self.modelling
             .as_ref()
             .and_then(|e| e.preview.as_ref().or(e.last_preview.as_ref()))

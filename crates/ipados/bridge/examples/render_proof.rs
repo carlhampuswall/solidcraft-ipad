@@ -1672,6 +1672,7 @@ fn subtract_selection_proof(destination: &str) -> Result<(), Box<dyn std::error:
     let mut inward = start;
     inward[2] = json!(15.);
     send(&mut view, inward.clone(), "moved", 3.)?;
+    capture(&view, "drag-outline")?;
     let work = view.take_tool_work().ok_or("inward drag work")?;
     let prepared = engine.prepare_tool(work.clone())?;
     view.publish_tool_preview(prepared);

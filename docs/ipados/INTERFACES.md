@@ -369,6 +369,13 @@ Native requests use `requestNumeric` or `requestModelling`:
   After a handle drag, the host reads the settled draft with the read-only
   model action `state`. This preserves a newly grabbed contact and never queues
   another preview of the same parameters.
+- For a held extrusion with a provisional cutter outline, the viewport reports
+  `extrusion_drag_version`. A delayed `tool_work` request supplies that version
+  and `model_token`. A superseded timer leaves the newest proposal in the mailbox.
+  Native immediate requests use `immediate_only: true` so a queued release cannot
+  consume a new drag's delayed preview. Unqualified requests still evaluate the
+  latest pending proposal. `view.extrusion_drag_outline {"enabled":false}`
+  restores continuous solid previews.
 - Extrusion selection accepts `params:{"field":"profile"|"targets"}`. Target
   mode temporarily picks whole bodies and updates only the target list; source
   mode resolves sketch regions or planar faces. The native form synchronizes

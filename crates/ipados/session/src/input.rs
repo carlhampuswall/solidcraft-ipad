@@ -400,8 +400,55 @@ impl Viewport {
             .is_some_and(|drag| matches!(drag.work.operation, ToolOperation::Modelling { .. }) && self.contacts.items.contains_key(&drag.contact))
     }
 
+    pub fn model_token(&self) -> Option<u64> {
+        self.modelling.as_ref().map(|edit| edit.token)
+    }
+
+    /// Only a held, straight extrusion with drawable source geometry can defer
+    /// its exact Boolean. A lift leaves its final proposal immediately runnable.
+    pub fn extrusion_drag_version(&self) -> Option<u64> {
+        let (edit, _) = self.extrusion_drag_outline()?;
+        self.model_handle_held().then_some(edit.version)
+    }
+
+    pub(crate) fn extrusion_drag_outline(&self) -> Option<(&crate::ModelEdit, &crate::modelling_profiles::ExtrusionOutline)> {
+        if !self.show_extrusion_drag_outline {
+            return None;
+        }
+        let drag = self.contacts.drag.as_ref()?;
+        let edit = self.modelling.as_ref()?;
+        let outline = edit.extrusion_outline.as_deref()?;
+        let p = &edit.params;
+        let extent = p.get("extent").unwrap_or(p);
+        (drag.state == EditState::Dragging
+            && drag.preview_version != Some(drag.work.version)
+            && edit.preview.is_none()
+            && edit.handle.is_some()
+            && p["profile"] == outline.source
+            && (p["operation"] == "cut" || p["operation"] == "new" && p["_auto_subtract"] == true)
+            && p["thin"].is_null()
+            && extent["taper"].is_null()
+            && extent["direction"] != "symmetric")
+            .then_some((edit, outline))
+    }
+
     pub fn take_tool_work(&mut self) -> Option<ToolWork> {
         self.contacts.pending.take()
+    }
+
+    /// Release can report the same snapped depth already evaluated during a
+    /// pause. Retire the contact and keep that exact scene and its inferred form.
+    pub fn settle_validated_handle(&mut self, work: &ToolWork) -> bool {
+        if matches!(work.operation, ToolOperation::Modelling { .. })
+            && !self.model_handle_held()
+            && self.tool_is_current(work)
+            && self.modelling.as_ref().is_some_and(|edit| edit.preview.is_some())
+        {
+            self.contacts.drag = None;
+            self.changed();
+            return true;
+        }
+        false
     }
     pub fn tool_is_current(&self, work: &ToolWork) -> bool {
         !self.updating
@@ -544,6 +591,9 @@ impl Viewport {
     }
     pub fn fail_tool(&mut self, work: &ToolWork) {
         if self.tool_is_current(work) {
+            if let Some(drag) = &mut self.contacts.drag {
+                drag.preview_version = Some(work.version);
+            }
             if let ToolOperation::Modelling { .. } = &work.operation
                 && let Some(edit) = &mut self.modelling
             {

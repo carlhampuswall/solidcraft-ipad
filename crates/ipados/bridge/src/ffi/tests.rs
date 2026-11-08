@@ -947,11 +947,16 @@ fn modelling_sketch(id: u64) -> u64 {
 #[test]
 fn modelling_extrusion_drag_survives_preview_publication_and_form_inspection() {
     let _serial = isolated_registry();
-    for (creating, empty_distance) in [(false, false), (true, false), (true, true)] {
+    for (creating, empty_distance, rollback) in [(false, false, true), (false, false, false), (true, false, true), (true, true, true)] {
         let id = sc_session_create();
+        let has_stock = creating && !empty_distance;
+        if has_stock {
+            engine_command(id, "solid.box", json!({"corner":[0,0,-4],"length":2,"width":3,"height":4,"body_name":"Stock"}));
+        }
         let sketch = modelling_sketch(id);
         if !creating {
             engine_command(id, "solid.extrude", json!({"sketch":sketch,"distance":"10 mm","body_name":"Block"}));
+            engine_command(id, "solid.box", json!({"corner":[45,0,0],"length":2,"width":3,"height":4,"body_name":"Later","operation":"new"}));
         }
         let design = engine_command(id, "document.inspect", json!({}));
         let feature = design["timeline"]
@@ -968,7 +973,7 @@ fn modelling_extrusion_drag_survives_preview_publication_and_form_inspection() {
         assert_eq!(
             request(
                 id,
-                &json!({"kind":"model","action":"begin","feature":feature,"operation":creating.then_some("solid.extrude"),
+                &json!({"kind":"model","action":"begin","feature":feature,"operation":creating.then_some("solid.extrude"),"rollback":rollback,
                 "params":empty_distance.then(|| json!({"distance":""}))})
                 .to_string()
             ),
@@ -1009,23 +1014,63 @@ fn modelling_extrusion_drag_survives_preview_publication_and_form_inspection() {
             )
         };
         assert_eq!(input("began", if empty_distance { 0.0 } else { 10.0 }, 1.0)["result"]["handled"], true);
+        let timed = |token, version| json!({"kind":"tool_work","model_token":token,"extrusion_drag_version":version}).to_string();
+        let mut last_version = None;
         for (index, depth) in [15.0, 20.0, 12.0].into_iter().enumerate() {
-            input("moved", depth, 2.0 + index as f64);
-            assert_eq!(request(id, r#"{"kind":"tool_work"}"#), 0, "{}", response(id));
+            let moved = input("moved", depth, 2.0 + index as f64);
+            let version = moved["result"]["extrusion_drag_version"].as_u64();
+            if creating {
+                assert_eq!(version.is_some(), has_stock, "an automatic extrusion only defers the Boolean if there is stock");
+            }
+            assert_eq!(request(id, &timed(token, u64::MAX)), 0);
+            assert_eq!(response(id)["result"]["worked"], false, "an obsolete timer must leave the latest move pending");
+            let work = if let Some(version) = version {
+                assert_eq!(request(id, r#"{"kind":"tool_work","immediate_only":true}"#), 0);
+                assert_eq!(response(id)["result"]["worked"], false, "an old immediate callback cannot take the new held drag");
+                if let Some(previous) = last_version {
+                    assert_ne!(version, previous);
+                    assert_eq!(request(id, &timed(token, previous)), 0);
+                    assert_eq!(response(id)["result"]["worked"], false);
+                }
+                last_version = Some(version);
+                assert_eq!(request(id, &timed(u64::MAX, version)), 0);
+                assert_eq!(response(id)["result"]["worked"], false, "a different form cannot consume this move");
+                timed(token, version)
+            } else {
+                r#"{"kind":"tool_work"}"#.into()
+            };
+            assert_eq!(request(id, &work), 0, "{}", response(id));
             assert_eq!(response(id)["result"]["worked"], true, "the same contact must keep producing previews");
             assert_eq!(request(id, &json!({"kind":"model","action":"inspect","token":token}).to_string()), 0, "{}", response(id));
             let result = response(id)["result"].clone();
             assert_eq!(result["viewport"]["input"]["edit"], "dragging", "inspection must preserve the active handle");
-            assert!((result["viewport"]["preview_volume_mm3"].as_f64().unwrap() - 1200.0 * depth).abs() < 1e-5);
+            let other_volume = if has_stock || !creating && !rollback { 24. } else { 0. };
+            assert!(
+                (result["viewport"]["preview_volume_mm3"].as_f64().unwrap() - (1200.0 * depth + other_volume)).abs() < 1e-5,
+                "each handle proposal must retain the open form's timeline position"
+            );
         }
-        input("ended", 12.0, 6.0);
-        assert_eq!(request(id, r#"{"kind":"tool_work"}"#), 0, "{}", response(id));
         let entry = lookup(id).unwrap();
-        let source_volume = if creating { 0. } else { 12_000. };
+        let exact_preview = entry.viewport.lock().unwrap().snapshot().unwrap().model;
+        input("ended", 12.0, 6.0);
+        if let Some(version) = last_version {
+            assert_eq!(request(id, &timed(token, version)), 0);
+            assert_eq!(response(id)["result"]["worked"], false, "a delayed timer must leave the lift's final preview pending");
+        }
+        assert_eq!(request(id, r#"{"kind":"tool_work","immediate_only":true}"#), 0, "{}", response(id));
+        assert!(Arc::ptr_eq(&exact_preview, &entry.viewport.lock().unwrap().snapshot().unwrap().model), "an unchanged lift reuses the exact cut");
+        let source_volume = if has_stock {
+            24.
+        } else if creating {
+            0.
+        } else {
+            12_024.
+        };
         assert!((entry.adapter.lock().unwrap().snapshot().unwrap().volume_mm3 - source_volume).abs() < 1e-6);
         let params = entry.viewport.lock().unwrap().model_edit(token).unwrap().params;
         assert_eq!(request(id, &json!({"kind":"model","action":"commit","token":token,"params":params}).to_string()), 0, "{}", response(id));
-        assert!((entry.adapter.lock().unwrap().snapshot().unwrap().volume_mm3 - 14_400.0).abs() < 1e-5);
+        let final_volume = if empty_distance { 14_400. } else { 14_424. };
+        assert!((entry.adapter.lock().unwrap().snapshot().unwrap().volume_mm3 - final_volume).abs() < 1e-5);
         assert_eq!(engine_command(id, "document.inspect", json!({}))["undo"], history.as_u64().unwrap() + 1);
         assert_eq!(sc_session_destroy(id), 0);
     }

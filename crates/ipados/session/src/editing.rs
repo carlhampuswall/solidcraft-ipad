@@ -143,13 +143,25 @@ impl SessionAdapter {
     /// session, shared command evaluator/cache and shared scene builder). Authoritative
     /// document/history remain untouched, even if this work is subsequently cancelled.
     pub fn prepare_tool(&self, work: ToolWork) -> Result<PreparedTool, AdapterError> {
+        self.prepare_tool_with_model(work, None)
+    }
+
+    /// The live worker captures the current modelling form with its ticket. Reuse
+    /// its resolved selections and rollback policy for each handle distance.
+    pub fn prepare_tool_with_model(&self, work: ToolWork, edit: Option<crate::ModelEdit>) -> Result<PreparedTool, AdapterError> {
         self.validate_tool(&work)?;
         if let ToolOperation::Modelling { token, operation, feature, params } = &work.operation {
-            let mut edit = self.begin_model(*token, Some(operation), *feature, &[])?;
-            // A handle sample is already the viewport's current form. Rebuilding
-            // its metadata must not compare inferred targets with creation defaults
-            // and mistake them for a newly submitted target-list edit.
-            edit.params = params.clone();
+            let edit = match edit {
+                Some(edit) if edit.token == *token && edit.operation == *operation && edit.feature == *feature && edit.params == *params => edit,
+                Some(_) => return Err(error("stale_edit", "The modelling form no longer matches the handle proposal.")),
+                None => {
+                    let mut edit = self.begin_model(*token, Some(operation), *feature, &[])?;
+                    // Standalone tool callers have no viewport form. Their ticket
+                    // already contains the published automatic subtraction scope.
+                    edit.params = params.clone();
+                    edit
+                }
+            };
             let prepared = self.prepare_model(&edit, params.clone(), false)?;
             return Ok(PreparedTool {
                 work,

@@ -381,9 +381,11 @@ final class NativeSession {
         onStatus?(message)
     }
 
-    private func beginToolActivity(ticket: UInt64) {
-        guard alive, lifecycle.accepts(ticket), toolActivityTicket != ticket else { return }
+    private func beginToolActivity(ticket: UInt64, evaluating: Bool = true) {
+        guard alive, lifecycle.accepts(ticket) else { return }
         toolActivityTicket = ticket
+        // Hold tap-away Apply during the quiet period. Show Updating only for CAD.
+        guard evaluating, toolActivityToken == nil else { return }
         let token = UUID()
         toolActivityToken = token
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
@@ -393,9 +395,9 @@ final class NativeSession {
         }
     }
 
-    private func endToolActivity(ticket: UInt64) {
+    private func endToolActivity(ticket: UInt64, awaitingPreview: Bool = false) {
         guard toolActivityTicket == ticket else { return }
-        toolActivityTicket = nil
+        toolActivityTicket = awaitingPreview ? ticket : nil
         toolActivityToken = nil
         toolActivityVisible = false
         publishActivityStatus()
@@ -1001,7 +1003,7 @@ final class NativeSession {
                     self?.engine.async { [weak self, state, lifecycle] in
                         guard lifecycle.accepts(ticket) else { return }
                         let result = Result { () throws -> Void in
-                            let data = try state.request(Data("{\"kind\":\"tool_work\"}".utf8), lane: .engine)
+                            let data = try state.request(Data("{\"kind\":\"tool_work\",\"immediate_only\":true}".utf8), lane: .engine)
                             let work = try JSONDecoder().decode(SketchToolWorkEnvelope.self, from: data).result
                             guard work.accepts(commit: commit) else {
                                 throw BridgeError(code: "stale_edit", message: "ui.ipados.workspace.invalidated")
@@ -1038,6 +1040,8 @@ final class NativeSession {
 
     private let input = InputMailbox()
     private var toolBusy = false // display queue; at most one queued/running CAD job
+    private var extrusionDelay = ExtrusionDragPreviewDelay() // display queue
+    private var extrusionTimer: DispatchSourceTimer?
 #if DEBUG
     private let inputTracing = ProcessInfo.processInfo.arguments.contains("--input-trace")
     private let inputTraceStarted = Date().timeIntervalSince1970
@@ -1096,42 +1100,71 @@ final class NativeSession {
     /// Runs on display. The Rust mailbox replaces pending previews, while this gate
     /// bounds work on the engine queue. Cancellation invalidates in-flight tickets.
     @discardableResult
-    private func drainToolWork(viewport: Data? = nil) -> ToolPending.Pending? {
-        guard !toolBusy, let ticket = lifecycle.ticket else { return nil }
+    private func drainToolWork(viewport: Data? = nil, expecting: ExtrusionDragPreviewDelay.Proposal? = nil) -> ToolPending.Pending? {
+        guard let ticket = lifecycle.ticket else { return nil }
         do {
             let data = try viewport ?? state.request(Data("{\"kind\":\"snapshot\"}".utf8), lane: .viewport)
             let pending = try JSONDecoder().decode(ToolPending.self, from: data).result
-            guard pending.tool_pending else { return pending }
+            let proposal = pending.extrusionProposal
+            if let expecting, expecting != proposal { clearExtrusionDelay(); return pending }
+            let deadline = extrusionDelay.waitUntil(proposal, now: .now())
+            if let deadline, !toolBusy {
+                if extrusionTimer == nil {
+                    DispatchQueue.main.async { [weak self] in self?.beginToolActivity(ticket: ticket, evaluating: false) }
+                    let timer = DispatchSource.makeTimerSource(queue: display)
+                    timer.setEventHandler { [weak self] in
+                        guard let self, self.lifecycle.accepts(ticket), let expected = self.extrusionDelay.proposal else { return }
+                        self.drainToolWork(expecting: expected)
+                    }
+                    extrusionTimer = timer
+                    timer.activate()
+                }
+                extrusionTimer?.schedule(deadline: deadline)
+                return pending
+            }
+            guard pending.tool_pending else { clearExtrusionDelay(); return pending }
+            extrusionTimer?.cancel(); extrusionTimer = nil
+            guard !toolBusy else { return pending }
+            // A delayed job can wait behind other CAD work. Rust checks the same
+            // token and depth revision again before taking anything from its mailbox.
+            var request: [String: Any] = ["kind": "tool_work"]
+            if let proposal {
+                request["model_token"] = proposal.modelToken
+                request["extrusion_drag_version"] = proposal.version
+            } else { request["immediate_only"] = true }
+            let toolRequest = try JSONSerialization.data(withJSONObject: request)
             toolBusy = true
             DispatchQueue.main.async { [weak self] in self?.beginToolActivity(ticket: ticket) }
             engine.async { [weak self, state, lifecycle] in
-                var failure: BridgeError?
-                if lifecycle.accepts(ticket) {
-                    do { _ = try state.request(Data("{\"kind\":\"tool_work\"}".utf8), lane: .engine) }
-                    catch { failure = BridgeState.error(error) }
-                }
-                let completedFailure = failure
+                let result = Result { () throws -> Bool in
+                    guard lifecycle.accepts(ticket) else { return false }
+                    let reply = try state.request(toolRequest, lane: .engine)
+                    return try JSONDecoder().decode(SketchToolWorkEnvelope.self, from: reply).result.worked == true
+                }.mapError(BridgeState.error)
                 self?.display.async { [weak self] in
                     guard let self else { return }
                     self.toolBusy = false
-                    let pending = self.drainToolWork()
+                    let latest = self.drainToolWork()
                     let stillBusy = self.toolBusy
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.alive, lifecycle.accepts(ticket) else { return }
-                        if !stillBusy { self.endToolActivity(ticket: ticket) }
-                        if let token = pending?.model_token {
-                            if !stillBusy && pending?.model_handle_held == false {
-                                self.onModelHandleSettled?(token, completedFailure)
-                            }
-                        } else if let completedFailure {
-                            self.onFailure?(completedFailure)
-                        }
+                        if !stillBusy { self.endToolActivity(ticket: ticket, awaitingPreview: latest?.tool_pending == true) }
                         self.redraw()
+                        // A held preview or discarded request cannot settle a released handle.
+                        guard proposal == nil else { return }
+                        if case .success(false) = result { return }
+                        let failure: BridgeError?
+                        if case .failure(let error) = result { failure = error } else { failure = nil }
+                        if let token = pending.model_token {
+                            if !stillBusy, latest?.tool_pending == false, latest?.model_token == token, latest?.model_handle_held == false {
+                                self.onModelHandleSettled?(token, failure)
+                            }
+                        } else if let failure { self.onFailure?(failure) }
                     }
                 }
             }
             return pending
-        } catch { failure(error); return nil }
+        } catch { clearExtrusionDelay(); failure(error); return nil }
     }
 
     private struct ToolPending: Decodable {
@@ -1139,6 +1172,12 @@ final class NativeSession {
             let tool_pending: Bool
             let model_token: UInt64?
             let model_handle_held: Bool?
+            let extrusion_drag_version: UInt64?
+
+            var extrusionProposal: ExtrusionDragPreviewDelay.Proposal? {
+                guard tool_pending, model_handle_held == true, let model_token, let extrusion_drag_version else { return nil }
+                return .init(modelToken: model_token, version: extrusion_drag_version)
+            }
         }
         let result: Pending
     }
@@ -1146,10 +1185,19 @@ final class NativeSession {
     func cancelInput() {
         input.clear()
         display.async { [weak self, state] in
+            self?.clearExtrusionDelay()
             do { _ = try state.request(Data("{\"kind\":\"command\",\"command\":\"input.cancel\",\"params\":{}}".utf8), lane: .viewport) }
             catch { self?.failure(error) }
             DispatchQueue.main.async { [weak self] in self?.redraw() }
         }
+    }
+
+    private func clearExtrusionDelay() {
+        if extrusionTimer != nil, !toolBusy, let ticket = lifecycle.ticket {
+            DispatchQueue.main.async { [weak self] in self?.endToolActivity(ticket: ticket) }
+        }
+        extrusionTimer?.cancel(); extrusionTimer = nil
+        extrusionDelay = ExtrusionDragPreviewDelay()
     }
 
     func activate() { lifecycle.activate(); publishActivityStatus(); monitorProjectReferences() }
@@ -1178,6 +1226,7 @@ final class NativeSession {
         toolActivityToken = nil
         toolActivityVisible = false
         let result = Result { try lifecycle.suspend { try state.suspend() } }
+        display.async { [weak self] in self?.clearExtrusionDelay() }
         publishActivityStatus()
         if case .failure(let error) = result, alive { onFailure?(BridgeState.error(error)) }
     }

@@ -150,6 +150,24 @@ final class DraftPreviewDebouncer {
     deinit { work?.cancel() }
 }
 
+/// Use monotonic time so repeated polls of the same depth don't postpone its preview.
+struct ExtrusionDragPreviewDelay {
+    struct Proposal: Equatable {
+        let modelToken: UInt64
+        let version: UInt64
+    }
+    private(set) var proposal: Proposal?
+    private var deadline = DispatchTime.now()
+
+    mutating func waitUntil(_ next: Proposal?, now: DispatchTime) -> DispatchTime? {
+        if next != proposal {
+            proposal = next
+            deadline = now + .milliseconds(100)
+        }
+        return next != nil && now < deadline ? deadline : nil
+    }
+}
+
 /// Native drag presentation preference; exact expressions bypass this mapping.
 enum DragResolution {
     static let key = "SolidCraft.workspace.dragStepMM"

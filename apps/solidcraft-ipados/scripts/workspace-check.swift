@@ -1206,6 +1206,17 @@ struct WorkspaceChecks {
         debouncer.schedule { previewValues.append(4) }
         queuedPreviews.forEach { $0.perform() }
         try require(previewValues == [2, 4], "a new draft could not preview after cancellation")
+        var extrusionDelay = ExtrusionDragPreviewDelay()
+        let start = DispatchTime(uptimeNanoseconds: 1_000_000_000)
+        let firstDepth = ExtrusionDragPreviewDelay.Proposal(modelToken: 1, version: 1)
+        let nextDepth = ExtrusionDragPreviewDelay.Proposal(modelToken: 1, version: 2)
+        let nextTool = ExtrusionDragPreviewDelay.Proposal(modelToken: 2, version: 2)
+        try require(extrusionDelay.waitUntil(firstDepth, now: start) == start + .milliseconds(100), "a moving extrusion started exact CAD immediately")
+        try require(extrusionDelay.waitUntil(nextDepth, now: start + .milliseconds(60)) == start + .milliseconds(160), "a newer depth inherited the earlier deadline")
+        try require(extrusionDelay.waitUntil(nextDepth, now: start + .milliseconds(100)) == start + .milliseconds(160), "polling postponed a stationary preview")
+        try require(extrusionDelay.waitUntil(nextDepth, now: start + .milliseconds(160)) == nil, "a stationary depth never evaluated")
+        try require(extrusionDelay.waitUntil(nextTool, now: start + .milliseconds(170)) == start + .milliseconds(270), "a replacement draft inherited the previous depth")
+        try require(extrusionDelay.waitUntil(nil, now: start + .milliseconds(171)) == nil && extrusionDelay.proposal == nil, "lift or cancellation waited for an old timer")
         try require(NumericEntryPreference.popupFirst(nil), "numeric fields must open the popup by default")
         try require(NumericEntryPreference.popupFirst(true), "saved numeric popup preference was ignored")
         try require(!NumericEntryPreference.popupFirst(false), "native keyboard compatibility preference was ignored")

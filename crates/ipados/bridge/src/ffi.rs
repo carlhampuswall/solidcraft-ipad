@@ -13,7 +13,7 @@ use std::sync::{
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use solidcraft_ipados_session::{InputEvent, SceneSnapshot, Viewport, ViewportMetrics};
+use solidcraft_ipados_session::{InputEvent, SceneSnapshot, ToolOperation, Viewport, ViewportMetrics};
 
 use crate::{AdapterError, SessionAdapter, renderer::NativeRenderer};
 
@@ -120,7 +120,12 @@ enum Request {
     InputBatch {
         events: Vec<InputEvent>,
     },
-    ToolWork,
+    ToolWork {
+        model_token: Option<u64>,
+        extrusion_drag_version: Option<u64>,
+        #[serde(default)]
+        immediate_only: bool,
+    },
     Workspace,
     Numeric {
         action: String,
@@ -166,21 +171,52 @@ impl Entry {
     /// One executing job plus one replaceable latest sample in Viewport. CAD work
     /// never holds the viewport/render lock. Acceptance checks the interaction again
     /// under that lock, so cancellation/backgrounding wins over in-flight work.
-    fn tool_work(&self) -> Result<Value, AdapterError> {
-        let work = self.viewport.lock().map_err(|_| error("lock", "viewport lock poisoned"))?.take_tool_work();
+    fn tool_work(&self, model_token: Option<u64>, extrusion_drag_version: Option<u64>, immediate_only: bool) -> Result<Value, AdapterError> {
+        let work = {
+            let mut viewport = self.viewport.lock().map_err(|_| error("lock", "viewport lock poisoned"))?;
+            match (model_token, extrusion_drag_version, immediate_only) {
+                (None, None, true) if viewport.extrusion_drag_version().is_some() => {
+                    // An immediate callback queued before this drag cannot consume its settled preview.
+                    return Ok(json!({"worked":false,"discarded":true}));
+                }
+                (Some(token), Some(version), false)
+                    if viewport.model_token() != Some(token) || viewport.extrusion_drag_version() != Some(version) =>
+                {
+                    // A newer movement or lift owns the pending ticket.
+                    return Ok(json!({"worked":false,"discarded":true}));
+                }
+                (Some(_), Some(_), false) | (None, None, _) => viewport.take_tool_work(),
+                _ => return Err(error("bad_params", "A timed extrusion preview requires a model token and drag version and cannot be immediate.")),
+            }
+        };
         let Some(work) = work else {
             return Ok(json!({"worked":false}));
         };
         let mut adapter = self.adapter.lock().map_err(|_| error("lock", "engine lock poisoned"))?;
-        if !self.viewport.lock().map_err(|_| error("lock", "viewport lock poisoned"))?.tool_is_current(&work) {
-            return Ok(json!({"discarded":true}));
-        }
-        let prepared = adapter.prepare_tool(work.clone());
+        let edit = {
+            let mut viewport = self.viewport.lock().map_err(|_| error("lock", "viewport lock poisoned"))?;
+            if !viewport.tool_is_current(&work) {
+                return Ok(json!({"discarded":true}));
+            }
+            if viewport.settle_validated_handle(&work) {
+                return Ok(json!({"worked":true,"committed":false,"viewport":viewport.diagnostic()}));
+            }
+            match &work.operation {
+                ToolOperation::Modelling { token, .. } => Some(viewport.model_edit(*token)?),
+                _ => None,
+            }
+        };
+        let prepared = adapter.prepare_tool_with_model(work.clone(), edit);
         let mut viewport = self.viewport.lock().map_err(|_| error("lock", "viewport lock poisoned"))?;
         if self.closed.load(Ordering::Acquire) {
             return Ok(json!({"discarded":true}));
         }
         if !viewport.tool_is_current(&work) {
+            if extrusion_drag_version.is_some() {
+                // The next sample already displays its outline. An older settled
+                // cut would replace it and upload a scene the user has moved past.
+                return Ok(json!({"worked":false,"discarded":true}));
+            }
             // A moving contact can advance faster than scratch CAD evaluates.
             // Keep displaying progress from that same live interaction while
             // the latest proposal remains pending and cannot enable Apply.
@@ -495,8 +531,8 @@ impl Entry {
             return self.viewport.lock().map_err(|_| error("lock", "viewport lock poisoned"))?.command("view.cancel_plane", &json!({}));
         }
 
-        if matches!(&request, Request::ToolWork) {
-            return self.tool_work();
+        if let Request::ToolWork { model_token, extrusion_drag_version, immediate_only } = request {
+            return self.tool_work(model_token, extrusion_drag_version, immediate_only);
         }
         if matches!(&request, Request::Input { .. } | Request::InputBatch { .. } | Request::Viewport { .. })
             || matches!(&request, Request::Command { command, .. } if command.starts_with("view.") || command.starts_with("select.") || command.starts_with("tool.") || command=="input.cancel")

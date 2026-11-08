@@ -214,6 +214,15 @@ These display scenes use the engine's world-space New Body tool and Boolean
 result; they do not change picking, volume, undo or saved appearances. Accepted
 models have no preview scene. Navigation reuses the immutable preview upload.
 
+While dragging a straight Subtract extrusion, the iPad draws the cutter outline
+at the current depth over the source body. This also works during automatic
+Subtract, when the target bodies are still unknown. Holding the depth steady
+for 100 ms requests the exact solid preview. Lifting requests it immediately
+and reuses a completed preview at the same depth. Apply accepts the cut through
+the usual engine command. Turn off the cutter outline in Modelling settings
+to see continuously evaluated solid previews during dragging. Tapered,
+symmetric and unsupported source outlines use that continuous preview path.
+
 The opt-in DEBUG `--face-extrude-check --assembly-check-pause` driver uses the
 existing native callback/frame barriers on a disposable box. It taps the real
 inline Subtract button, checks the resulting inward preview, opens the distance

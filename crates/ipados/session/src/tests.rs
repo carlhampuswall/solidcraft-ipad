@@ -7535,8 +7535,26 @@ fn modelling_automatic_subtract_final_drag_preview_publishes_inferred_params_aft
         let time = 1. + index as f64 * 3.;
         feed(&mut viewport, InputSource::Pencil, InputPhase::Began, 10, start, time);
         feed(&mut viewport, InputSource::Pencil, InputPhase::Moved, 10, end, time + 1.);
+        let moving = viewport.snapshot().unwrap();
+        assert!(viewport.extrusion_drag_version().is_some());
+        assert!(Arc::ptr_eq(&moving.model, viewport.model.as_ref().unwrap()), "continuous input must reuse the source body");
+        assert!(viewport.model_edit(789).unwrap().preview.is_none());
+        let corners = [[2., 2.], [8., 2.], [8., 8.], [2., 8.]];
+        for [x, y] in corners {
+            assert!(
+                moving
+                    .highlight
+                    .lines
+                    .iter()
+                    .filter(|line| line.on_top)
+                    .flat_map(|line| &line.points)
+                    .any(|p| p.dist(Vec3::new(x, y, 20. + depth)) < 1e-6),
+                "the cutter outline must follow the unevaluated handle"
+            );
+        }
         let stale = adapter.prepare_tool(viewport.take_tool_work().unwrap()).unwrap();
         feed(&mut viewport, InputSource::Pencil, InputPhase::Ended, 10, end, time + 2.);
+        assert!(viewport.extrusion_drag_version().is_none(), "lift bypasses the stationary-input delay");
         let pending = viewport.model_edit(789).unwrap().params;
         assert!(!viewport.publish_tool_preview(stale), "the final actual sample invalidates the earlier move result");
         assert_eq!(viewport.model_edit(789).unwrap().params, pending);
@@ -7567,6 +7585,7 @@ fn modelling_inward_handle_drag_switches_to_subtract_and_preference_restores_new
         viewport.begin_update(1);
         viewport.install(1, adapter.snapshot().unwrap());
         viewport.command("view.automatic_subtract", &json!({"enabled":automatic})).unwrap();
+        viewport.command("view.extrusion_drag_outline", &json!({"enabled":false})).unwrap();
         viewport.command("view.isometric", &json!({})).unwrap();
         viewport.command("view.fit", &json!({})).unwrap();
         let edit = adapter.begin_model(787, Some("solid.extrude"), None, &[Sel::Feature { id: sketch }]).unwrap();
@@ -7578,6 +7597,8 @@ fn modelling_inward_handle_drag_switches_to_subtract_and_preference_restores_new
         feed(&mut viewport, InputSource::Pencil, InputPhase::Began, 10, start, 1.);
         let end = modelling_handle_position(&viewport, -5.);
         feed(&mut viewport, InputSource::Pencil, InputPhase::Moved, 10, end, 2.);
+        assert!(viewport.extrusion_drag_version().is_none());
+        assert!(Arc::ptr_eq(&viewport.snapshot().unwrap().model, &preview.model), "the continuous preview retains its last solid while moving");
         run_tool(&mut adapter, &mut viewport);
         let live = viewport.model_edit(787).unwrap();
         assert_eq!(live.params["operation"], if automatic { "cut" } else { "new" });
@@ -7607,6 +7628,9 @@ fn modelling_face_extrusion_subtract_selection_alone_points_into_the_body_and_re
     params["operation"] = json!("cut");
     let edit = adapter.refresh_model(&edit, std::slice::from_ref(&face), Some(params)).unwrap();
     assert_eq!(edit.params["direction"], "negative", "choosing Subtract must cut into the picked body's face");
+    let outline = edit.extrusion_outline.as_ref().expect("planar face outline");
+    assert_eq!(outline.paths.len(), 4);
+    assert!(outline.paths.iter().flatten().all(|point| (point.z - 20.).abs() < 1e-6));
     assert_eq!(edit.fields.iter().find(|field| field["key"] == "operation").unwrap()["kind"], "inline_choice");
     let preview = adapter.prepare_model(&edit, edit.params.clone(), false).unwrap();
     assert!((preview.model.volume_mm3 - 1000.).abs() < 1e-5);

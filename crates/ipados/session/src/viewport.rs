@@ -49,6 +49,7 @@ impl RenderSnapshot {
 
 struct HighlightKey {
     model_handle: Option<crate::modelling::ModelHandle>,
+    extrusion_outline_visible: bool,
     model: Option<Arc<SceneSnapshot>>,
     selection: Vec<Sel>,
     hover: Option<Sel>,
@@ -110,6 +111,7 @@ pub struct Viewport {
     pub(crate) direct_handles: bool,
     pub(crate) drag_step_mm: f64,
     pub(crate) automatic_subtract: bool,
+    pub(crate) show_extrusion_drag_outline: bool,
     pub(crate) cancel_tools_on_dismiss: bool,
     pub(crate) plane_preview: Option<Plane>,
     pub(crate) plane_camera: Option<(Camera, bool)>,
@@ -156,6 +158,7 @@ impl Default for Viewport {
             direct_handles: true,
             drag_step_mm: 0.1,
             automatic_subtract: true,
+            show_extrusion_drag_outline: true,
             cancel_tools_on_dismiss: true,
             plane_preview: None,
             plane_camera: None,
@@ -374,6 +377,13 @@ impl Viewport {
             self.automatic_subtract = enabled;
             self.changed();
             return Ok(self.diagnostic());
+        }
+        if id == "view.extrusion_drag_outline" {
+            let enabled = params["enabled"].as_bool().ok_or_else(|| error("bad_params", "ui.ipados.handles.boolean_required"))?;
+            self.cancel_interactions();
+            self.show_extrusion_drag_outline = enabled;
+            self.changed();
+            return Ok(json!({"enabled":enabled}));
         }
         if id == "view.construction_dashes" {
             let enabled = params.get("enabled").and_then(Value::as_bool).ok_or_else(|| error("bad_params", "enabled must be boolean"))?;
@@ -1009,7 +1019,7 @@ impl Viewport {
             "selection":self.selection,"hover":self.hover,"filter":self.filter,"multiple":self.multiple,
             "updating":self.updating,"drag_step_mm":self.drag_step_mm,"camera":self.camera,"viewport_epoch":self.metrics_epoch,"camera_epoch":self.camera_epoch,"metrics":self.metrics,
             "volume_mm3":self.model.as_ref().map(|m|m.volume_mm3),"preview_volume_mm3":self.display_model().filter(|m| self.model.as_ref().is_none_or(|a| !Arc::ptr_eq(a,m))).map(|m|m.volume_mm3),"preview":self.contacts.preview.is_some() || self.numeric.as_ref().is_some_and(|e|e.preview.is_some()) || self.modelling.as_ref().is_some_and(|e|e.preview.is_some() || e.last_preview.is_some()),"preview_stale":self.modelling.as_ref().is_some_and(|e|e.preview.is_none() && e.last_preview.is_some()),"numeric_token":self.numeric.as_ref().map(|e|e.token),"model_token":self.modelling.as_ref().map(|e|e.token),
-            "tool_pending":input["tool_pending"],"model_handle_held":self.model_handle_held(),"input":input,"planar":self.planar,
+            "tool_pending":input["tool_pending"],"model_handle_held":self.model_handle_held(),"extrusion_drag_version":self.extrusion_drag_version(),"input":input,"planar":self.planar,
             "origin":self.origin,"reference_labels":self.reference_labels(),
             "background":self.background.map(|color| [color.0,color.1,color.2]),
             "sketch_color":self.sketch_color.map(|color| [color.0,color.1,color.2]),
@@ -1117,6 +1127,7 @@ impl Viewport {
         let camera = vertex.then_some(self.camera);
         let height = if vertex { self.metrics.height_points } else { 0.0 };
         let model_handle = self.modelling.as_ref().and_then(|edit| edit.handle.as_ref());
+        let extrusion_outline_visible = self.extrusion_drag_outline().is_some();
         let stale = self.highlight_key.as_ref().is_none_or(|key| {
             let same_model = match (&key.model, self.display_model()) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -1125,6 +1136,7 @@ impl Viewport {
             };
             !same_model
                 || key.model_handle.as_ref() != model_handle
+                || key.extrusion_outline_visible != extrusion_outline_visible
                 || key.selection.len() != self.selection.len()
                 || !key.selection.iter().zip(&self.selection).all(|(a, b)| same(a, b))
                 || !match (&key.hover, &self.hover) {
@@ -1142,6 +1154,7 @@ impl Viewport {
             self.highlight = Arc::new(self.highlights());
             self.highlight_key = Some(HighlightKey {
                 model_handle: model_handle.cloned(),
+                extrusion_outline_visible,
                 model: self.display_model().cloned(),
                 selection: self.selection.clone(),
                 hover: self.hover.clone(),
@@ -1155,6 +1168,20 @@ impl Viewport {
 
     fn highlights(&self) -> Scene {
         let mut scene = Scene::default();
+        if let Some((edit, outline)) = self.extrusion_drag_outline()
+            && let Some(handle) = &edit.handle
+        {
+            let shift = handle.normal * (handle.distance * handle.factor);
+            // Automatic mode has not determined the target bodies yet.
+            let color = if edit.params["_auto_subtract"] == true { view::Palette::DEFAULT.edge } else { view::Palette::DEFAULT.axes[0] };
+            let line = |points| SceneLine { points, color, alpha: 1., width: 2. * self.metrics.scale, on_top: true };
+            for path in &outline.paths {
+                scene.lines.push(line(path.iter().map(|p| *p + shift).collect()));
+                if let Some(&start) = path.first() {
+                    scene.lines.push(line(vec![start, start + shift]));
+                }
+            }
+        }
         if self.construction_dashes
             && let Some(model) = self.display_model()
         {

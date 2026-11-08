@@ -52,6 +52,7 @@ pub struct ModelEdit {
     /// This never validates the current parameters or enables confirmation.
     pub(crate) last_preview: Option<Arc<SceneSnapshot>>,
     pub(crate) handle: Option<ModelHandle>,
+    pub(crate) extrusion_outline: Option<Arc<crate::modelling_profiles::ExtrusionOutline>>,
     pub(crate) repair_source: Option<Arc<SceneSnapshot>>,
     pub(crate) repair_original: Option<Arc<SceneSnapshot>>,
     pub(crate) input_source: Option<Arc<SceneSnapshot>>,
@@ -666,6 +667,7 @@ impl SessionAdapter {
             preview: None,
             last_preview: None,
             handle: None,
+            extrusion_outline: None,
             repair_source: None,
             repair_original: None,
             input_source: None,
@@ -939,6 +941,7 @@ impl SessionAdapter {
             }
         }
         edit.handle = if crate::assembly::supported(&edit.operation) { self.assembly_handle(&edit) } else { self.extrusion_handle(&edit) };
+        edit.extrusion_outline = self.extrusion_outline(&edit);
         Ok(edit)
     }
 
@@ -1326,6 +1329,11 @@ impl SessionAdapter {
         if refreshed.selection_field.is_some() && !refreshed.live_edge_picking() && !refreshed.live_profile_picking() {
             refreshed.handle = None;
         }
+        refreshed.extrusion_outline = if refreshed.params["profile"] == edit.params["profile"] && edit.extrusion_outline.is_some() {
+            edit.extrusion_outline.clone()
+        } else {
+            self.extrusion_outline(&refreshed)
+        };
         Ok(refreshed)
     }
 

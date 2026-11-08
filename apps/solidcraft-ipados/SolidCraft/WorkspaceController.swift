@@ -280,6 +280,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     private var dragStepMM = DragResolution.current
     private var directHandles = UserDefaults.standard.object(forKey: "SolidCraft.workspace.directHandles") as? Bool ?? true
     private var automaticSubtract = UserDefaults.standard.object(forKey: "SolidCraft.workspace.automaticSubtract") as? Bool ?? true
+    private var extrusionDragOutline = UserDefaults.standard.object(forKey: "SolidCraft.workspace.extrusionDragOutline") as? Bool ?? true
     private var inlineDimensions = UserDefaults.standard.object(forKey: "SolidCraft.workspace.inlineDimensions") as? Bool ?? true
     private var freeDimensions = UserDefaults.standard.object(forKey: "SolidCraft.workspace.freeDimensions") as? Bool ?? true
     private var distinguishDimensions = UserDefaults.standard.object(forKey: "SolidCraft.workspace.distinguishDimensions") as? Bool ?? true
@@ -727,6 +728,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                 self.session.command("view.drag_precision", params: ["step_mm": self.dragStepMM])
                 self.session.command("view.tool_handles", params: ["enabled": self.directHandles])
                 self.session.command("view.automatic_subtract", params: ["enabled": self.automaticSubtract])
+                self.session.command("view.extrusion_drag_outline", params: ["enabled": self.extrusionDragOutline])
                 self.session.command("view.tool_dismissal", params: ["cancel_on_dismiss": self.cancelToolsOnDismiss])
                 self.session.command("tool.free_dimensions", params: ["enabled": self.freeDimensions])
                 self.session.command("tool.repeat_rectangles", params: ["enabled": self.repeatRectangles])
@@ -4330,6 +4332,18 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                 self.rebuildMenus()
             }
         }
+        let cutterOutline = UIAction(title: WorkspaceStyle.text("extrusion_drag_outline"), subtitle: WorkspaceStyle.text("extrusion_drag_outline_help"),
+            attributes: modellingEditing ? .disabled : [], state: extrusionDragOutline ? .on : .off) { [weak self] _ in
+            guard let self, !self.modellingEditing else { return }
+            let enabled = !self.extrusionDragOutline
+            self.canvas.cancelInput()
+            self.session.command("view.extrusion_drag_outline", params: ["enabled": enabled]) { [weak self] result in
+                guard let self, case .success = result else { return }
+                self.extrusionDragOutline = enabled
+                UserDefaults.standard.set(enabled, forKey: "SolidCraft.workspace.extrusionDragOutline")
+                self.rebuildMenus()
+            }
+        }
         let automaticDepth = UIAction(title: WorkspaceStyle.text("automatic_extrude_depth"),
             subtitle: WorkspaceStyle.text("automatic_extrude_depth_help"), attributes: modellingEditing ? .disabled : [],
             state: automaticExtrudeDepth ? .on : .off) { [weak self] _ in
@@ -4345,7 +4359,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             .workspace: [toolLabels],
             .navigation: [historyGestures, rotationSnap],
             .selection: [UIMenu(title: WorkspaceStyle.text("filter"), children: filters), multiple, connectedEdges, edgeLength, edgeDiameter],
-            .modelling: [dragResolution, automaticCut, automaticDepth, acceptOnTap, faceExtrude, sketchExtrude, edgeTools],
+            .modelling: [dragResolution, automaticCut, cutterOutline, automaticDepth, acceptOnTap, faceExtrude, sketchExtrude, edgeTools],
             .sketching: [], .projects: []
         ]
         let popupFirst = NumericEntryPreference.popupFirst(UserDefaults.standard.object(forKey: NumericEntryPreference.key) as? Bool)
