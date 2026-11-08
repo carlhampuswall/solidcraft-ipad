@@ -3,7 +3,11 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use solidcraft_engine::{Session, doc::FeatureKind, view};
+use solidcraft_engine::{
+    Session,
+    doc::{FeatureKind, PatternKind},
+    view,
+};
 
 use crate::SessionAdapter;
 
@@ -114,8 +118,12 @@ impl SessionAdapter {
                             FeatureKind::Revolve { .. } => ("revolve", None),
                             FeatureKind::Fillet { .. } => ("fillet", None),
                             FeatureKind::Chamfer { .. } => ("chamfer", None),
+                            FeatureKind::Combine { .. } => ("combine", None),
                             FeatureKind::Cylinder { .. } => ("cylinder", None),
                             FeatureKind::Box { .. } => ("box", None),
+                            FeatureKind::Pattern { pattern: PatternKind::Rectangular { .. }, .. } => ("pattern_rect", None),
+                            FeatureKind::Pattern { pattern: PatternKind::Circular { .. }, .. } => ("pattern_circ", None),
+                            FeatureKind::Pattern { pattern: PatternKind::Path { .. }, .. } => ("pattern_path", None),
                             _ => ("component", None),
                         };
                         browser = json!({"icon":icon,"rename":{"command":"timeline.rename","params":{"feature":id}}});
