@@ -102,6 +102,9 @@ impl SessionAdapter {
                         let (scope, source) = body_context.get(name).cloned().unwrap_or_else(|| (component_scope(body.component), name));
                         browser = json!({"icon":if body.is_surface(){"surface"}else{"body"},"visible":!session.visibility.hidden_bodies.iter().any(|n|n==name),
                             "drawn":session.body_visible(name),"visibility":{"items":[name]},"rename":{"command":"body.rename","params":{"body":source}}});
+                        // Duplicate in the row's definition, even when another
+                        // component is active. The engine owns copy naming/pose.
+                        browser["duplicate"] = json!({"command":"component.copy_bodies","params":{"bodies":[name],"component":scope.component}});
                         item = Some((scope, "bodies", source.to_string()));
                     }
                 }
@@ -157,6 +160,10 @@ impl SessionAdapter {
                         browser["visible"] = json!(!session.visibility.hidden_occurrences.iter().any(|p| json!(p) == row["assembly"]["path"]));
                         browser["drawn"] = row["assembly"]["visible"].clone();
                         browser["visibility"] = json!({"paths":[row["assembly"]["path"]]});
+                        if let Some(occurrence) = row["assembly"]["path"].as_array().and_then(|path| path.last()).and_then(Value::as_u64) {
+                            browser["duplicate"] = json!({"command":"component.paste_new","params":{
+                                "component":component,"occurrence":occurrence,"path":row["assembly"]["path"]}});
+                        }
                     }
                 }
                 "joint" => {

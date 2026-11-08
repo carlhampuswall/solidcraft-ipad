@@ -1564,6 +1564,12 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                                     params: rename.params.mapValues(\.value), rowID: row.id)
             })
         }
+        if browser.duplicate != nil, state?.sketch == nil {
+            actions.append(BrowserActionMenu.Item(title: BrowserText.text("duplicate"), icon: "paste") { [weak self] in
+                guard let self, let row = current(self), self.state?.sketch == nil, let duplicate = row.browser?.duplicate else { return }
+                self.run(duplicate.command, params: duplicate.params.mapValues(\.value))
+            })
+        }
         if let visible = browser.visible, browser.visibility != nil {
             actions.append(BrowserActionMenu.Item(title: BrowserText.text(visible ? "hide" : "show"), icon: "eye") { [weak self] in
                 guard let self, let row = current(self) else { return }
@@ -8873,6 +8879,7 @@ private extension FoundationController {
                 check(self.keyboardTop == nil && !self.textEntryActive, "opening actions raised keyboard or text focus")
                 check(self.canvas.frame == frame, "opening actions resized canvas")
                 check(picker.menu.children.contains { $0.title == BrowserText.text("rename") }, "missing Rename")
+                check(picker.menu.children.contains { $0.title == BrowserText.text("duplicate") }, "missing Duplicate")
                 check(picker.menu.children.contains { $0.title == BrowserText.text("hide") }, "missing visibility")
                 next(navigation, picker)
             }

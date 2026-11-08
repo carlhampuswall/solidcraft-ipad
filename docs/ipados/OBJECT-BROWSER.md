@@ -12,13 +12,19 @@ and a disclosure control for containers. Details remain in the inspector.
 - Press and hold an item to rename it, create a folder containing it, or move it
   into an existing folder. Press and hold a custom folder to rename or remove it;
   removing a folder keeps its contents in the design.
+- Press and hold a body or component placement and choose **Duplicate** to make
+  a copy at the same position. The engine assigns a unique name. Body copies
+  stay in the same component and retain their parametric source; component
+  placements copy their component history independently. Use Move to reposition
+  the copy. Duplicate supports Undo/Redo and is unavailable during sketch editing.
 - Folders are scoped to a component and object type, as in the existing engine.
   The default Sketches folder is present in an empty design and receives new
   sketches.
 
 All mutations use existing shared commands: `browser.group`, `browser.move`,
 `browser.rename_group`, `browser.ungroup`, `browser.visibility`, `body.rename`,
-`timeline.rename`, `component.rename` and `joint.edit`. Groups and visibility are
+`timeline.rename`, `component.rename`, `component.copy_bodies`,
+`component.paste_new` and `joint.edit`. Groups and visibility are
 saved with the design and support Undo/Redo. Renaming a placed body targets its
 source body; folder membership uses source keys, and visibility uses world names
 and exact occurrence paths. Renaming a component placement renames its shared

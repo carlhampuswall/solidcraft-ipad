@@ -136,6 +136,7 @@ struct BrowserRowPresentation: Decodable {
     let drawn: Bool?
     let visibility: [String: PresentationJSON]?
     let rename: Command?
+    let duplicate: Command?
     let component: UInt64?
     let folder: String?
     let group: UInt64?

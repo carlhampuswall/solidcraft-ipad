@@ -3675,6 +3675,97 @@ fn browser_folders_rename_visibility_and_history_use_native_document_state() {
 }
 
 #[test]
+fn browser_duplicate_body_targets_its_owner_and_preserves_placement_and_history() {
+    for placed in [false, true] {
+        let mut adapter = SessionAdapter::new();
+        let owner = if placed {
+            adapter.execute("component.create", json!({"name":"Part","parent":0,"activate":true})).unwrap().value["component"].as_u64().unwrap()
+        } else {
+            0
+        };
+        adapter.execute("solid.box", json!({"length":2,"width":3,"height":4,"body_name":"Block"})).unwrap();
+        let path = if placed {
+            vec![adapter.execute("occurrence.copy", json!({"component":owner,"translate":[40,10,0]})).unwrap().value["occurrence"].as_u64().unwrap()]
+        } else {
+            Vec::new()
+        };
+        let source = if placed { adapter.session.occurrence_placement(&path).unwrap().bodies[0].world.clone() } else { "Block".into() };
+        adapter.execute("component.create", json!({"name":"Unrelated active part","parent":0,"activate":true})).unwrap();
+        assert_ne!(adapter.session.active_component, owner);
+        let workspace = adapter.workspace(&[], false, false);
+        let rows = workspace["rows"].as_array().unwrap();
+        assert!(rows.iter().filter(|row| row["kind"] == "feature" || row["id"] == "component:0").all(|row| row["browser"]["duplicate"].is_null()));
+        let action = rows.iter().find(|row| row["id"] == format!("body:{source}")).unwrap()["browser"]["duplicate"].clone();
+        assert_eq!(action["params"], json!({"bodies":[source],"component":owner}));
+        let before = adapter.session.doc.clone();
+        let history = adapter.session.undo.len();
+        let reply = adapter.execute(action["command"].as_str().unwrap(), action["params"].clone()).unwrap();
+        let copy = reply.value["bodies"][0].as_str().unwrap();
+        assert_ne!(copy, "Block");
+        assert_eq!(adapter.session.undo.len(), history + 1, "Duplicate is one history action");
+        assert_eq!(adapter.session.doc.model_body_component(adapter.session.model.state().body(copy).unwrap()), owner);
+        assert_eq!(adapter.session.selection, vec![Sel::Body { name: copy.into() }]);
+        let copy_world = if placed {
+            adapter.session.occurrence_placement(&path).unwrap().bodies.iter().find(|body| body.source == copy).unwrap().world.clone()
+        } else {
+            copy.into()
+        };
+        let world = adapter.session.world_state().unwrap();
+        let original = world.body(&source).unwrap();
+        let duplicated = world.body(&copy_world).unwrap();
+        assert_eq!(original.mesh().bounds(), duplicated.mesh().bounds(), "copy stays at the chosen placement");
+        assert!((duplicated.measure().unwrap().volume - 24.).abs() < 1e-6);
+        let after = adapter.session.doc.clone();
+        adapter.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(adapter.session.doc, before);
+        adapter.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(adapter.session.doc, after);
+        assert_eq!(*modelling_roundtrip(&adapter).session.doc, *after);
+    }
+}
+
+#[test]
+fn browser_duplicate_occurrence_copies_the_selected_nested_history_independently() {
+    let mut adapter = SessionAdapter::new();
+    let parent = adapter.execute("component.create", json!({"name":"Assembly","parent":0,"activate":true})).unwrap().value;
+    let parent_component = parent["component"].as_u64().unwrap();
+    let child = adapter.execute("component.create", json!({"name":"Part","parent":parent_component,"activate":true})).unwrap().value;
+    let component = child["component"].as_u64().unwrap();
+    let occurrence = child["occurrence"].as_u64().unwrap();
+    let feature = adapter.execute("solid.box", json!({"length":2,"width":3,"height":4,"body_name":"Block"})).unwrap().value["feature"].clone();
+    adapter.execute("component.activate", json!({"component":0})).unwrap();
+    let second_parent = adapter.execute("occurrence.copy", json!({"component":parent_component,"translate":[100,20,0]})).unwrap().value["occurrence"]
+        .as_u64()
+        .unwrap();
+    let path = vec![second_parent, occurrence];
+    let workspace = adapter.workspace(&[], false, false);
+    let action =
+        workspace["rows"].as_array().unwrap().iter().find(|row| row["id"] == crate::assembly::path_id(&path)).unwrap()["browser"]["duplicate"]
+            .clone();
+    assert_eq!(action["params"], json!({"component":component,"occurrence":occurrence,"path":path}));
+    let before = adapter.session.doc.clone();
+    let history = adapter.session.undo.len();
+    let reply = adapter.execute(action["command"].as_str().unwrap(), action["params"].clone()).unwrap();
+    let new_component = reply.value["component"].as_u64().unwrap();
+    let new_occurrence = reply.value["occurrence"].as_u64().unwrap();
+    let new_path = vec![second_parent, new_occurrence];
+    assert_ne!(new_component, component);
+    assert_eq!(adapter.session.selection, vec![Sel::Occurrence { path: new_path.clone() }]);
+    assert_eq!(adapter.session.undo.len(), history + 1);
+    assert!(assembly_marker(&adapter, &path, Vec3::ZERO).dist(assembly_marker(&adapter, &new_path, Vec3::ZERO)) < 1e-9);
+    assert!((assembly_volume(&adapter, &new_path) - 24.).abs() < 1e-6);
+    let after = adapter.session.doc.clone();
+    adapter.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(adapter.session.doc, before);
+    adapter.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(adapter.session.doc, after);
+    adapter.execute("timeline.edit", json!({"feature":feature,"set":{"length":"4 mm"}})).unwrap();
+    assert!((assembly_volume(&adapter, &path) - 48.).abs() < 1e-6);
+    assert!((assembly_volume(&adapter, &new_path) - 24.).abs() < 1e-6, "component copy has its own history");
+    assert_eq!(*modelling_roundtrip(&adapter).session.doc, *adapter.session.doc);
+}
+
+#[test]
 fn browser_nested_groups_preserve_parentage_and_inherited_visibility() {
     fn row(adapter: &mut SessionAdapter, id: &str) -> Value {
         adapter.workspace(&[], false, false)["rows"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone()
