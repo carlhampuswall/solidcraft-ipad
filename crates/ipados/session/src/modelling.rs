@@ -1614,7 +1614,7 @@ impl SessionAdapter {
                 }
                 p["target"] = unique.first().cloned().unwrap_or(Value::Null);
                 p["tools"] = json!(unique.iter().skip(1).collect::<Vec<_>>());
-                p["keep_tools"] = json!(true);
+                p["keep_tools"] = json!(false);
                 f.push(field("keep_tools", "Retain tool bodies", "choice", vec![option("Retain", json!(true)), option("Consume", json!(false))]));
                 p["operation"] = json!("join");
             }

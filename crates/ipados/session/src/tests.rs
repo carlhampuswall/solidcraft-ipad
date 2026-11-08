@@ -9212,7 +9212,6 @@ fn modelling_boolean_modes_distinguish_target_tools_and_retain_behavior_with_his
         params["target"] = json!("Target");
         params["tools"] = json!(["Tool"]);
         params["operation"] = json!(operation);
-        params["keep_tools"] = json!(false);
         modelling_commit(&mut adapter, &edit, params);
         let feature = adapter.session.doc.features.last().unwrap().id;
         assert_eq!(adapter.session.model.state().bodies.len(), 1);
