@@ -9700,11 +9700,11 @@ private extension FoundationController {
                         capture(inPopup ? "extrude-popup-ready" : "extrude-inspector-ready")
                         submit.sendActions(for: .touchUpInside)
                         wait("direct extrude committed", { !self.modellingEditing && self.presentedViewController == nil && self.state?.geometry_revision != revision }) {
-                            // Native face extrusion creates its supporting face
-                            // sketch and Extrude together in one undo transaction.
+                            // The supporting face sketch is internal; the visible
+                            // timeline adds one Extrude in the same undo transaction.
                             let timeline = self.state?.modelling?.timeline ?? []
-                            check(timeline.count == features.count + 2 && timeline.suffix(2).map(\.kind) == ["Sketch", "ExtrudeFeature"],
-                                  "direct face extrusion did not add its supporting sketch and Extrude")
+                            check(timeline.count == features.count + 1 && timeline.dropLast().map(\.id) == features && timeline.last?.kind == "ExtrudeFeature",
+                                  "direct face extrusion did not add one visible Extrude")
                             capture(inPopup ? "extrude-popup-applied" : "extrude-inspector-applied")
                             self.run("edit.undo")
                             wait("direct extrude single undo", { self.pending.isEmpty && self.state?.modelling?.timeline.map(\.id) == features }) {
@@ -9829,7 +9829,7 @@ private extension FoundationController {
                         popup.editor.field.text = "12 mm"; popup.editor.field.sendActions(for: .editingChanged)
                         popup.editor.field.text = "15 mm"; popup.editor.field.sendActions(for: .editingChanged)
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
-                            check(!popup.editor.busy && !popup.editor.draft.isValidated, "typed extrusion evaluated before Apply")
+                            check(!popup.editor.busy && (form.minimal || !popup.editor.draft.isValidated), "typed extrusion did not follow its form's preview policy")
                             check(form.params["distance"] == .string("15 mm") && self.state?.geometry_revision == revision,
                                   "extrusion draft lost current text or committed geometry")
                             capture("provisional-extrude")
