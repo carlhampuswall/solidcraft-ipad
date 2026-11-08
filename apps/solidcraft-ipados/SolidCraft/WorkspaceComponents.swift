@@ -855,6 +855,15 @@ private final class ToolVariantsIndicator: UIView {
     }
 }
 
+extension UIContextMenuConfiguration {
+    func disableTypeSelectForMenu() {
+        // These menus contain commands. UIKit's type-select would give them text input.
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) { allowsTypeSelect = false }
+        #endif
+    }
+}
+
 /// Standard menus and custom choice popovers share one corner disclosure mark.
 class MenuChoiceButton: UIButton {
     private var variantsIndicator: ToolVariantsIndicator?
@@ -865,6 +874,19 @@ class MenuChoiceButton: UIButton {
     var choicesIndicatorBounds: CGRect { bounds }
     private var hasChoicesIndicator: Bool {
         !suppressesChoicesIndicator && (customChoices || menu?.children.isEmpty == false)
+    }
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                         configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        let configuration = super.contextMenuInteraction(interaction, configurationForMenuAtLocation: location)
+        configuration?.disableTypeSelectForMenu()
+        return configuration
+    }
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
+                                         animator: UIContextMenuInteractionAnimating?) {
+        window?.endEditing(true)
+        super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
     }
 
     func toolVariants(_ visible: Bool) {

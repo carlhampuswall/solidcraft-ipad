@@ -30,6 +30,8 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
     private var query: String { search.searchBar.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
     private var current: UUID?
     private let search = UISearchController(searchResultsController: nil)
+    private let organiseButton = MenuChoiceButton(type: .system)
+    private let exportButton = MenuChoiceButton(type: .system)
     private let message = UILabel()
     private var busy = false
     private let dragOwner = UUID()
@@ -77,23 +79,24 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
         navigationItem.rightBarButtonItems = [
             UIBarButtonItem(title: ProjectText.text("new"), style: .plain, target: self, action: #selector(newProject)),
             UIBarButtonItem(title: ProjectText.text("import"), style: .plain, target: self, action: #selector(importFile)),
-            UIBarButtonItem(title: ProjectText.text("organise"), menu: UIMenu(children: []))
+            menuBarItem("organise", button: organiseButton)
         ]
         navigationItem.rightBarButtonItems?.first?.accessibilityIdentifier = "project-new"
         navigationItem.rightBarButtonItems?[1].accessibilityIdentifier = "project-import"
-        navigationItem.rightBarButtonItems?.last?.accessibilityIdentifier = "project-organise"
         updateActionImages()
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]) { (browser: ProjectBrowserController, _: UITraitCollection) in
             browser.updateActionImages()
             browser.tableView.reloadData()
         }
-        let export = UIBarButtonItem(title: ProjectText.text("export"), menu: UIMenu(children: ["step", "solidcraft", "stl", "obj", "3mf"].map { format in
+        let export = menuBarItem("export", button: exportButton)
+        let formats = ["step", "solidcraft", "stl", "obj", "3mf"].map { format in
             UIAction(title: ProjectText.text("export_" + (format == "solidcraft" ? "native" : format))) { [weak self] _ in
                 guard let self, !self.busy, self.current != nil else { return }
                 self.onExport?(format)
             }
-        }))
-        export.accessibilityIdentifier = "project-export"
+        }
+        exportButton.menu = UIMenu(children: formats)
+        export.menuRepresentation = UIMenu(title: ProjectText.text("export"), children: formats)
         let share = UIBarButtonItem(title: ProjectText.text("share_step"), style: .plain, target: self, action: #selector(shareFile))
         share.accessibilityIdentifier = "project-share"
         toolbarItems = [export, UIBarButtonItem(systemItem: .flexibleSpace), share]
@@ -108,6 +111,22 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
         message.textColor = .secondaryLabel
         tableView.backgroundView = message
         updateSearchResults(for: search)
+    }
+
+    private func menuBarItem(_ key: String, button: MenuChoiceButton) -> UIBarButtonItem {
+        let title = ProjectText.text(key)
+        button.suppressesChoicesIndicator = true
+        button.showsMenuAsPrimaryAction = true
+        var configuration = UIButton.Configuration.plain()
+        configuration.title = title
+        button.configuration = configuration
+        button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.accessibilityIdentifier = "project-" + key
+        let item = UIBarButtonItem(customView: button)
+        item.title = title
+        item.accessibilityIdentifier = button.accessibilityIdentifier
+        return item
     }
 
     func display(_ projects: [ProjectRecord], current: UUID?) {
@@ -139,6 +158,8 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
         navigationItem.rightBarButtonItems?.forEach { $0.isEnabled = !busy }
         navigationItem.rightBarButtonItems?.first?.isEnabled = !busy && !showingArchive
         toolbarItems?.forEach { $0.isEnabled = !busy && current != nil }
+        organiseButton.isEnabled = !busy
+        exportButton.isEnabled = !busy && current != nil
     }
 
     func showError(_ error: BridgeError, openForRepair: (() -> Void)? = nil) {
@@ -247,11 +268,13 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
         if indexPath.section == 0 {
             guard folders.indices.contains(indexPath.row) else { return nil }
             let value = folders[indexPath.row]
-            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in self?.folderMenu(value) }
+            let configuration = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in self?.folderMenu(value) }
+            configuration.disableTypeSelectForMenu()
+            return configuration
         }
         guard filtered.indices.contains(indexPath.row) else { return nil }
         let project = filtered[indexPath.row]
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+        let configuration = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             guard let self else { return nil }
             let rename = UIAction(title: ProjectText.text("rename")) { [weak self] _ in self?.askName(renaming: project) }
             let insert = UIAction(title: ProjectText.text("insert"), attributes: self.current == nil || project.id == self.current ? .disabled : []) { [weak self] _ in
@@ -269,6 +292,8 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
             }
             return UIMenu(children: [insert, rename, self.iconAction(for: .project(project.id)), duplicate, self.moveMenu(project: project.id), archive, delete])
         }
+        configuration.disableTypeSelectForMenu()
+        return configuration
     }
 
     private func endTextEntry() {
@@ -449,7 +474,8 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
             self.showingArchive.toggle(); self.folder = nil; self.search.searchBar.text = nil
             self.updateSearchResults(for: self.search)
         })
-        navigationItem.rightBarButtonItems?.last?.menu = UIMenu(children: actions)
+        organiseButton.menu = UIMenu(children: actions)
+        navigationItem.rightBarButtonItems?.last?.menuRepresentation = UIMenu(title: ProjectText.text("organise"), children: actions)
         updateActions()
     }
 
@@ -934,6 +960,14 @@ private extension ProjectBrowserController {
         var captures: [String] = []
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         func check(_ condition: Bool, _ problem: String) { if !condition { issues.append(problem) } }
+        func checkMenu(_ configuration: UIContextMenuConfiguration?, _ name: String) {
+            check(configuration != nil, name + " lost its menu")
+            #if compiler(>=6.4)
+            if #available(iOS 27.0, *) {
+                check(configuration?.allowsTypeSelect == false, name + " menu requested typing")
+            }
+            #endif
+        }
         func capture(_ stage: String) throws {
             guard let documents else { throw ProjectLibrary.failure("missing_documents") }
             view.layoutIfNeeded(); tableView.layoutIfNeeded()
@@ -960,7 +994,15 @@ private extension ProjectBrowserController {
             let project = try library.reserve(name: "Drag fixture")
             try Data("browser-only fixture".utf8).write(to: project.file)
             folder = nil; showingArchive = false; search.searchBar.text = nil; setBusy(false)
-            display(ProjectLibraryContents(projects: [project], organisation: nested), current: nil)
+            let contents = ProjectLibraryContents(projects: [project], organisation: nested)
+            display(contents, current: nil)
+            check(!exportButton.isEnabled, "Export was enabled without a current project")
+            display(contents, current: project.id)
+            for (name, button) in [("Organise", organiseButton), ("Export", exportButton)] {
+                guard let interaction = button.contextMenuInteraction, button.isEnabled, button.showsMenuAsPrimaryAction,
+                      button.menu?.children.isEmpty == false else { issues.append(name + " menu button unavailable"); continue }
+                checkMenu(button.contextMenuInteraction(interaction, configurationForMenuAtLocation: .zero), name)
+            }
             onOrganise = { [weak self] move in
                 do { self?.display(ProjectLibraryContents(projects: [project], organisation: try library.organise(move)), current: nil) }
                 catch { issues.append(error.localizedDescription) }
@@ -972,11 +1014,13 @@ private extension ProjectBrowserController {
             search.searchBar.text = "Drag"; updateSearchResults(for: search)
             let field = focusField
             check(focusTextEntry(), "Could not focus the hold regression's text field")
-            check(tableView(tableView, contextMenuConfigurationForRowAt: projectRow, point: .zero) != nil, "Project hold lost its menu")
+            let projectMenu = tableView(tableView, contextMenuConfigurationForRowAt: projectRow, point: .zero)
+            checkMenu(projectMenu, "Project hold")
             check(!field.isFirstResponder && query == "Drag" && presentedViewController == nil, "Project hold opened text entry or cleared Find")
             search.searchBar.text = nil; updateSearchResults(for: search)
             check(focusTextEntry(), "Could not focus the folder hold regression's text field")
-            check(tableView(tableView, contextMenuConfigurationForRowAt: folderRow, point: .zero) != nil, "Folder hold lost its menu")
+            let folderMenu = tableView(tableView, contextMenuConfigurationForRowAt: folderRow, point: .zero)
+            checkMenu(folderMenu, "Folder hold")
             check(!field.isFirstResponder && presentedViewController == nil, "Folder hold opened text entry")
             check(focusTextEntry(), "Could not focus the drag regression's text field")
             session.items = tableView(tableView, itemsForBeginning: session, at: projectRow)
@@ -1008,6 +1052,7 @@ private extension ProjectBrowserController {
             check(tableView(tableView, dropSessionDidUpdate: session, withDestinationIndexPath: folderRow).operation == .forbidden, "Folder accepted itself")
             session.items = tableView(tableView, itemsForBeginning: session, at: projectRow)
             setBusy(true)
+            check(!organiseButton.isEnabled && !exportButton.isEnabled, "Busy browser accepted a bar menu")
             check(!tableView.dragInteractionEnabled && !tableView(tableView, canHandle: session), "Busy browser accepted a drag")
             setBusy(false); session.local = false
             check(!tableView(tableView, canHandle: session), "External session accepted")

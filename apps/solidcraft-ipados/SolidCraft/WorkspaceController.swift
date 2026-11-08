@@ -1783,6 +1783,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     private func showSettings(animated: Bool = true) {
         guard settingsButton.isEnabled, presentedViewController == nil else { return }
         canvas.cancelInput()
+        view.endEditing(true)
         rebuildMenus()
         let panel = WorkspaceSettingsController()
         panel.overrideUserInterfaceStyle = workspaceInterfaceStyle
@@ -1808,6 +1809,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
 
     private func showViewControls(animated: Bool = true) {
         guard viewButton.isEnabled, presentedViewController == nil else { return }
+        view.endEditing(true)
         let panel = WorkspaceViewPopover()
         panel.overrideUserInterfaceStyle = workspaceInterfaceStyle
         panel.onCommand = { [weak self] command in self?.runViewCommand(command) }
@@ -2717,6 +2719,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         guard presentedViewController == nil, source.window != nil, let form = modellingInspector,
               form.handleEntryEnabled, let field = form.fields.first(where: { $0.key == "operation" }),
               field.options?.isEmpty == false else { return }
+        view.endEditing(true)
         let picker = ExtrudeResultPicker(field: field, selected: form.params[field.key])
         picker.overrideUserInterfaceStyle = workspaceInterfaceStyle
         picker.loadViewIfNeeded()
@@ -2876,6 +2879,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     private func showProjects() {
         guard !numericEditing, !modellingEditing, presentedViewController == nil, pending.isEmpty,
               !preparingExport, pendingExport == nil else { return }
+        view.endEditing(true)
         canvas.cancelInput(); session.command("tool.cancel")
         if planeChoosing || planeDraft != nil { cancelSketchPlane() }
         let browser = ProjectBrowserController()
@@ -6403,26 +6407,63 @@ private extension FoundationController {
             guard let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
             let captures = [("assemble", assemblyButton), ("modify", modifyButton), ("pattern", patternButton), ("create", modellingButton), ("overflow", toolsMoreButton)]
                 .filter { controls.contains($0.1) }
-            func capture(_ index: Int) {
-                guard index < captures.count else {
-                    do {
-                        try JSONSerialization.data(withJSONObject: ["passed": issues.isEmpty, "issues": issues, "menus": menus,
-                            "coverage": "Production UIKit menus on physical iPad; synthetic primary actions"], options: [.prettyPrinted, .sortedKeys])
-                            .write(to: directory.appendingPathComponent("tool-menus-check.json"), options: .atomic)
-                    } catch { issues.append("Report: \(error)") }
-                    print("Tool menus check \(issues.isEmpty ? "PASS" : "FAIL"): \(issues)"); return
+            let browserWasOpen = browserOpen
+            let query = "menu focus check"
+            func fromFind(_ activate: @escaping () -> Void) {
+                if !browserOpen { toggleBrowser() }
+                if browserSearchOpen { browserSearchField.becomeFirstResponder() } else { toggleBrowserSearch() }
+                browserSearchField.text = query
+                browserSearchField.sendActions(for: .editingChanged)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    if !self.browserSearchField.isFirstResponder { issues.append("Find did not accept intentional text entry") }
+                    activate()
                 }
-                let (name, button) = captures[index]
+            }
+            func checkKeyboard(_ step: String) {
+                if self.keyboardTop != nil || self.textEntryActive { issues.append(step + ": keyboard or field stayed active") }
+                if self.browserSearchOpen && self.browserSearchField.text != query { issues.append(step + ": lost Find query") }
+            }
+            func finish() {
+                self.dismissBrowserSearch()
+                if !browserWasOpen { self.toggleBrowser() }
+                do {
+                    try JSONSerialization.data(withJSONObject: ["passed": issues.isEmpty, "issues": issues, "menus": menus,
+                        "candidate": Bundle.main.object(forInfoDictionaryKey: "SolidCraftCandidate") as? String ?? "unstamped",
+                        "screenshots": captures.map { "tool-menus-" + $0.0 + ".png" },
+                        "coverage": "UIKit tool menus and View from idle and focused Find; synthetic activation"], options: [.prettyPrinted, .sortedKeys])
+                        .write(to: directory.appendingPathComponent("tool-menus-check.json"), options: .atomic)
+                } catch { issues.append("Report: \(error)") }
+                print("Tool menus check \(issues.isEmpty ? "PASS" : "FAIL"): \(issues)")
+            }
+            func checkView() {
+                self.showViewControls(animated: false)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    guard let panel = self.viewControlsPopover else { issues.append("View did not present"); finish(); return }
+                    checkKeyboard("View")
+                    panel.dismiss(animated: false) { checkKeyboard("View dismissed"); finish() }
+                }
+            }
+            func checkMenu(_ name: String, _ button: WorkspaceButton, next: @escaping () -> Void) {
                 if #available(iOS 17.4, *) { button.performPrimaryAction() }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     if !button.isHeld { issues.append(name + ": menu did not present") }
+                    checkKeyboard(name)
                     let surface: UIView = self.view.window ?? self.view
                     let image = UIGraphicsImageRenderer(bounds: surface.bounds).image { _ in surface.drawHierarchy(in: surface.bounds, afterScreenUpdates: true) }
                     do { try image.pngData()?.write(to: directory.appendingPathComponent("tool-menus-" + name + ".png"), options: .atomic) }
                     catch { issues.append("Capture: \(error)") }
                     button.contextMenuInteraction?.dismissMenu()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { capture(index + 1) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        checkKeyboard(name + " dismissed")
+                        next()
+                    }
                 }
+            }
+            func capture(_ index: Int) {
+                guard captures.indices.contains(index) else { fromFind(checkView); return }
+                let (name, button) = captures[index]
+                let activate = { checkMenu(name, button) { capture(index + 1) } }
+                if button === toolsMoreButton { fromFind(activate) } else { activate() }
             }
             capture(0)
         }
