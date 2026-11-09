@@ -13,7 +13,7 @@ Keep subsequent work on the shared `develop` checkout.
 
 | Review area | Status |
 | --- | --- |
-| Development tooling, build integration and assets | Pending |
+| Development tooling, build integration and assets | Task protocol checked. Resource generation and build integration pending. |
 | Project library, references and browser | Pending |
 | Native workspace, input, session lifecycle and presentation | Pending |
 | Rust session, bridge, renderer and native ABI | Pending |
@@ -23,3 +23,11 @@ Compare the tag to the integrated upstream parent. For vendored solidcore,
 review the fork's compatibility patch against the recorded dependency pin.
 The pre-review adapter run reported the documented chamfer failure.
 Local review uses the focused checks in TASK-COORDINATION.md.
+
+### Development checks
+
+The helper launched full CI for an unfamiliar path even though the fork requires
+an explicit request for engine tests. A failing CLI regression reproduced this
+with a fake Cargo. The helper now accepts a targeted check for that path and
+still runs its built-in checks for other paths in the batch. All 19 protocol
+tests passed, including explicit full CI, cache reuse and iPad reservation.

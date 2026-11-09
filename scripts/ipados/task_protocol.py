@@ -44,13 +44,13 @@ def slug(value):
 
 
 def check_plan(paths, full=False):
-    """Select checks for a finished batch; shared or unfamiliar code retains full CI."""
+    """Select affected checks; full CI requires an explicit request."""
     def routine(path):
         return path.endswith(".md") or path.startswith((
             "docs/", "skills/", "scripts/ipados/", "apps/solidcraft-ipados/",
             "crates/ipados/", "assets/", "attribution/pending/"))
 
-    if full or any(not routine(path) for path in paths):
+    if full:
         return "full", [["cargo", "+1.95.0", "xtask", "ci"]]
     commands = []
     if any(path.endswith(".rs") for path in paths):
@@ -74,7 +74,8 @@ def check_plan(paths, full=False):
     if native:
         commands += [["sh", "apps/solidcraft-ipados/scripts/build.sh"],
                      ["sh", "apps/solidcraft-ipados/scripts/check-workspace.sh"]]
-    return "affected", commands
+    scope = "custom" if any(not routine(path) for path in paths) else "affected"
+    return scope, commands
 
 
 class Repository:
@@ -138,6 +139,8 @@ class Repository:
             return
         self.git("--literal-pathspecs", "diff", "--check", base, "--", *paths)
         scope, commands = check_plan(paths, args.full)
+        if scope == "custom" and not args.check:
+            raise ProtocolError("Supply a focused --check for shared or unfamiliar paths, or run the checks directly.")
         commands += [shlex.split(c) for c in args.check]
         if any(not command for command in commands):
             raise ProtocolError("Empty check command.")

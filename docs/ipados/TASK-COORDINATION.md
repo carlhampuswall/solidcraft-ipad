@@ -80,7 +80,8 @@ watcher or a mandatory step after every change:
 Without `--paths`, it examines all uncommitted and untracked nonignored files;
 prefer explicit owned files when other tasks have edits. Use `--base <commit>`
 for an already committed batch. `--check "command arguments"` adds a relevant
-check without a shell. Direct focused commands are also valid.
+check without a shell. Shared or unfamiliar paths require a focused `--check`
+when using the helper, or you can run the relevant commands directly.
 
 Successful helper results are reused for identical working files, check plans
 and environment, including across a commit with unchanged files. Changed inputs

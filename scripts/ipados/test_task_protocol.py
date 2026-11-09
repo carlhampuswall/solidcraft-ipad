@@ -33,8 +33,8 @@ class ProtocolTests(unittest.TestCase):
                            ("commit.gpgsign", "false")):
             self.git("config", key, value)
         (self.root / ".gitignore").write_text("target/\n")
-        (self.root / "base.txt").write_text("base\n")
-        self.git("add", ".gitignore", "base.txt")
+        (self.root / "AGENTS.md").write_text("base\n")
+        self.git("add", ".gitignore", "AGENTS.md")
         self.git("commit", "-qm", "baseline")
         self.base = self.git("rev-parse", "HEAD").strip()
         self.state = self.root / ".git/solidcraft-tasks"
@@ -49,7 +49,7 @@ class ProtocolTests(unittest.TestCase):
             "control = pathlib.Path('.git/check-control.json')\n"
             "config = json.loads(control.read_text()) if control.exists() else {}\n"
             "with pathlib.Path('.git/check-log.txt').open('a') as log: log.write(' '.join(sys.argv[1:]) + '\\n')\n"
-            "if config.get('mutate'): pathlib.Path('base.txt').write_text('changed during check\\n')\n"
+            "if config.get('mutate'): pathlib.Path('AGENTS.md').write_text('changed during check\\n')\n"
             "if config.get('ready'):\n"
             "    pathlib.Path(config['ready'], str(os.getpid())).write_text('ready')\n"
             "    deadline = time.monotonic() + 10\n"
@@ -75,7 +75,7 @@ class ProtocolTests(unittest.TestCase):
         return result
 
     def check(self, **kwargs):
-        return self.cli("check", "--paths", "base.txt", **kwargs)
+        return self.cli("check", "--paths", "AGENTS.md", **kwargs)
 
     def count(self):
         return len(self.log.read_text().splitlines()) if self.log.exists() else 0
@@ -122,10 +122,10 @@ class ProtocolTests(unittest.TestCase):
         self.cli("check", "--full", root=linked, ok=False)
 
     def test_dirty_shared_checkout_is_supported_without_staging_others_work(self):
-        (self.root / "base.txt").write_text("another task's edits\n")
+        (self.root / "AGENTS.md").write_text("another task's edits\n")
         (self.root / "notes.md").write_text("owned documentation\n")
         self.cli("check", "--paths", "notes.md")
-        self.assertEqual((self.root / "base.txt").read_text(), "another task's edits\n")
+        self.assertEqual((self.root / "AGENTS.md").read_text(), "another task's edits\n")
         self.assertEqual(self.git("diff", "--cached"), "")
         self.assertEqual(self.git("rev-parse", "HEAD").strip(), self.base)
         self.assertEqual(self.count(), 0)
@@ -149,29 +149,34 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn("solidcraft-ipados-bridge", tests)
         self.assertNotIn("--workspace", tests)
 
-    def test_shared_unknown_and_full_checkpoints_retain_full_ci(self):
+    def test_shared_and_unknown_paths_require_an_explicit_check(self):
         for path in ("crates/engine/src/lib.rs", "crates/kernel/src/lib.rs", "Cargo.lock", "unknown.conf"):
-            self.assertEqual(PROTOCOL.check_plan([path]), ("full", [["cargo", "+1.95.0", "xtask", "ci"]]))
+            self.assertIn("--check", self.cli("check", "--paths", path, ok=False).stderr)
+        self.assertEqual(self.count(), 0)
+        self.cli("check", "--paths", "unknown.conf", "AGENTS.md", "--check", "cargo check -p fixture")
+        self.assertEqual(self.log.read_text().splitlines(), ["+1.95.0 xtask skills", "check -p fixture"])
+
+    def test_explicit_full_checkpoints_always_run_ci(self):
         self.cli("check", "--full")
         self.cli("check", "--full")
         self.assertEqual(self.count(), 2)
 
     def test_repeated_checks_and_commit_only_changes_reuse_success(self):
-        (self.root / "base.txt").write_text("finished batch\n")
+        (self.root / "AGENTS.md").write_text("finished batch\n")
         self.check()
         self.assertIn("Reusing", self.check().stdout)
-        self.git("add", "base.txt")
+        self.git("add", "AGENTS.md")
         self.git("commit", "-qm", "finished batch")
         self.assertIn("Reusing", self.check().stdout)
         self.assertEqual(self.count(), 1)
-        (self.root / "base.txt").write_text("next batch\n")
+        (self.root / "AGENTS.md").write_text("next batch\n")
         self.check()
         self.assertEqual(self.count(), 2)
 
     def test_failed_forced_rerun_invalidates_old_success(self):
         self.check()
         self.control.write_text(json.dumps({"exit": 9}))
-        self.cli("check", "--paths", "base.txt", "--force", ok=False)
+        self.cli("check", "--paths", "AGENTS.md", "--force", ok=False)
         self.check(ok=False)
         self.assertEqual(self.count(), 3)
         self.control.write_text("{}")
@@ -183,7 +188,7 @@ class ProtocolTests(unittest.TestCase):
         self.check()
         self.check(env=dict(self.env, RUSTFLAGS="--cfg fixture"))
         extra = shlex.join([sys.executable, "-c", "print('extra check')"])
-        self.cli("check", "--paths", "base.txt", "--check", extra)
+        self.cli("check", "--paths", "AGENTS.md", "--check", extra)
         self.assertEqual(self.count(), 3)
 
     def test_source_mutation_cannot_record_success(self):
@@ -211,7 +216,7 @@ class ProtocolTests(unittest.TestCase):
         processes = []
         try:
             for _ in range(2):
-                process = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "check", "--paths", "base.txt"],
+                process = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "check", "--paths", "AGENTS.md"],
                                            cwd=self.root, env=self.env, stdout=subprocess.PIPE,
                                            stderr=subprocess.PIPE, text=True)
                 self.addCleanup(self.stop, process)
@@ -224,8 +229,8 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(process.returncode, 0, output + error)
 
     def test_committed_batch_can_be_selected_by_baseline(self):
-        (self.root / "base.txt").write_text("committed work\n")
-        self.git("add", "base.txt")
+        (self.root / "AGENTS.md").write_text("committed work\n")
+        self.git("add", "AGENTS.md")
         self.git("commit", "-qm", "batch")
         self.cli("check", "--base", self.base)
         self.assertEqual(self.count(), 1)
@@ -257,7 +262,7 @@ class ProtocolTests(unittest.TestCase):
         self.git("commit", "--allow-empty", "-qm", "new candidate")
         self.cli("ipad", "wrong", "--candidate", self.base, "--device", "fixture",
                  "--evidence", str(missing), "--hold", ok=False)
-        (self.root / "base.txt").write_text("dirty\n")
+        (self.root / "AGENTS.md").write_text("dirty\n")
         self.cli("ipad", "dirty", "--device", "fixture", "--evidence", str(missing), "--hold", ok=False)
 
     def test_device_command_gets_candidate_and_source_mutation_rejects_pass(self):
@@ -268,7 +273,7 @@ class ProtocolTests(unittest.TestCase):
         self.cli(*args, "--", sys.executable, "-c", child)
         self.assertEqual(evidence.read_text(), self.base)
         held = self.hold("mutated", self.root / "target/mutated.txt")
-        (self.root / "base.txt").write_text("changed\n")
+        (self.root / "AGENTS.md").write_text("changed\n")
         held.communicate("pass\n", timeout=5)
         self.assertNotEqual(held.returncode, 0)
         self.assertFalse(self.device_receipt("mutated")["passed"])
