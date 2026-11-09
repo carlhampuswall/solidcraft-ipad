@@ -11,11 +11,17 @@ To resume, read this file and inspect
 `git log --oneline ipados-pre-review-2026-11-09..develop` and `git status`.
 Keep subsequent work on the shared `develop` checkout.
 
+The local tag `ipados-reviewed-2026-11-09` identifies the end of the review.
+To undo just the review on a clean branch, inspect
+`git diff ipados-pre-review-2026-11-09 ipados-reviewed-2026-11-09`, then use
+`git revert --no-commit ipados-pre-review-2026-11-09..ipados-reviewed-2026-11-09`
+and review and commit the resulting changes. This preserves both histories.
+
 | Review area | Status |
 | --- | --- |
 | Development tooling, build integration and assets | Reviewed. Task protocol, CI grading, resources, assets and catalogue lists checked. |
 | Project library, references and browser | Reviewed. Reference polling, legacy links and export cleanup verified. |
-| Native workspace, input, session lifecycle and presentation | Production host and diagnostic isolation checked. Physical STEP-sharing verification pending. |
+| Native workspace, input, session lifecycle and presentation | Reviewed. Signed build installed on the physical iPad. STEP-sharing run awaits device unlock. |
 | Rust session, bridge, renderer and native ABI | Reviewed. Adapter tests graded, Clippy, wasm, native linking and project-insertion render proof checked. |
 | Fork edits to shared crates and dependency integration | Reviewed. Embedded import contract and multi-plane Extrude fixed. |
 
@@ -107,3 +113,17 @@ Frame-driven sketch diagnostics time out with a failure, and cancelled checks
 or failed evidence writes can no longer report success on the affected paths.
 The final unsigned build, preference and library isolation harness, and native
 resource checks passed.
+
+### Verification handoff
+
+The signed application at `e0e03f4f2` installed on the connected iPad Pro.
+The STEP-sharing diagnostic launch timed out and the device reported that a
+passcode was required. No device pass or share-sheet capture was recorded.
+After unlocking, use the instructions in the local
+`target/ipados-review/device-resume.txt` to run the disposable fixture on a
+clean, stamped candidate. Full engine CI and manual Pencil input were outside
+this review's verification coverage.
+
+Normal completion, conversion failure and scene teardown release export
+snapshots. A process kill during conversion can leave a hidden snapshot beside
+the project because relative links require the snapshot to share its directory.
