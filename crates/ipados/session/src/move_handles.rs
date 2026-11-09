@@ -14,6 +14,10 @@ const PLANES: [(Plane, &str); 3] = [(Plane::XY, "plane_xy"), (Plane::YZ, "plane_
 const LENGTH: f64 = 58.;
 const AXIS_STEM_START: f64 = 33.;
 const CENTER_RADIUS: f64 = 12.;
+// A nearly axial view has no reliable projected bearing. Ease its arrow
+// into the space between the other two controls as that projection collapses.
+const DEPTH_INNER: f64 = 0.08;
+const DEPTH_OUTER: f64 = 0.18;
 const ARC_RADIUS: f64 = 50.;
 const ARC_HALF_ANGLE: f64 = std::f64::consts::PI / 9.;
 const ARC_PICK_RADIUS: f64 = 15.;
@@ -69,6 +73,23 @@ pub(crate) enum MoveGrip {
     Rotate(Vec3, &'static str),
 }
 
+/// Screen angles (measured from camera right towards camera up) for the
+/// single axis whose projected direction can become undefined at the pole.
+#[derive(Clone, Copy)]
+pub(crate) struct PoleBearing {
+    index: usize,
+    guide: f64,
+    turn: f64,
+}
+
+impl PoleBearing {
+    fn direction(self, inclination: f64, right: Vec3, up: Vec3) -> Vec3 {
+        let t = ((inclination - DEPTH_INNER) / (DEPTH_OUTER - DEPTH_INNER)).clamp(0., 1.);
+        let angle = self.guide + self.turn * (t * t * (3. - 2. * t));
+        right * angle.cos() + up * angle.sin()
+    }
+}
+
 pub(crate) struct MoveHandles {
     center: Vec3,
     screen: [f64; 2],
@@ -115,6 +136,7 @@ impl Viewport {
     pub(crate) fn update_move_display_signs(&mut self) {
         let Some(handle) = self.modelling.as_ref().and_then(|edit| edit.handle.as_ref()).filter(|h| h.translation.is_some()) else {
             self.move_display_signs = HOME_SIGNS;
+            self.move_pole = None;
             return;
         };
         let to_eye = handle.eye_direction(&self.camera);
@@ -124,6 +146,34 @@ impl Viewport {
                 *sign = facing.signum();
             }
         }
+        self.move_pole = self.pole_bearing(to_eye);
+    }
+
+    fn pole_bearing(&self, to_eye: Vec3) -> Option<PoleBearing> {
+        let index = AXES.iter().position(|(axis, _)| axis.cross(to_eye).len() < DEPTH_OUTER)?;
+        let (right, up, back) = self.camera.basis();
+        // Perspective screen derivative at the pivot. This also covers an
+        // orthographic camera where to_eye == back.
+        let bearing = |i: usize| {
+            let axis = AXES[i].0 * self.move_display_signs[i];
+            (axis * to_eye.dot(back) - to_eye * axis.dot(back)).normalized()
+        };
+        let angle = |dir: Vec3| dir.dot(up).atan2(dir.dot(right));
+        let mut pole = match self.move_pole.filter(|p| p.index == index) {
+            Some(pole) => pole,
+            None => {
+                // Pin this gap in screen space on entry. The neighbouring
+                // shafts may switch half-axes before the camera leaves the cone.
+                let gap = -(bearing((index + 1) % 3)? + bearing((index + 2) % 3)?);
+                PoleBearing { index, guide: angle(gap), turn: 0. }
+            }
+        };
+        if let Some(raw) = bearing(index) {
+            let reference = if AXES[index].0.cross(to_eye).len() <= DEPTH_INNER { 0. } else { pole.turn };
+            let delta = angle(raw) - pole.guide - reference;
+            pole.turn = reference + delta.sin().atan2(delta.cos());
+        }
+        Some(pole)
     }
 
     pub(crate) fn move_handles(&self) -> Option<MoveHandles> {
@@ -147,13 +197,14 @@ impl Viewport {
         let displayed = std::array::from_fn(|i| AXES[i].0 * self.move_display_signs[i]);
         let to_eye = handle.eye_direction(&self.camera);
         for (i, axis) in displayed.into_iter().enumerate() {
-            // End-on axes use a separate ring; dragging it upward increases depth.
-            if axis.cross(to_eye).len() < 0.1 {
-                continue;
-            }
             directions[i] = project(vp, center + axis * world_per_point, pixels)
                 .and_then(|p| (right * (p[0] - pixel[0]) - up * (p[1] - pixel[1])).normalized())
-                .or_else(|| (axis - back * axis.dot(back)).normalized())?;
+                .or_else(|| (axis - back * axis.dot(back)).normalized())
+                .unwrap_or(Vec3::ZERO);
+        }
+        if let Some(pole) = self.move_pole {
+            let inclination = displayed[pole.index].cross(to_eye).len();
+            directions[pole.index] = pole.direction(inclination, right, up);
         }
         Some(MoveHandles {
             center,
@@ -172,15 +223,19 @@ impl Viewport {
 }
 
 impl MoveHandles {
-    /// Place an end-on axis in the empty quadrant opposite the two visible arrows.
     fn tip_offset(&self, index: usize) -> Vec3 {
-        let direction = self.directions[index];
-        if direction == Vec3::ZERO {
-            let [x, y, z] = self.directions;
-            -(x + y + z).normalized().unwrap_or(self.up) * 36.
-        } else {
-            direction * LENGTH
+        self.directions[index] * LENGTH
+    }
+
+    /// Dragging outward in a depth view follows the same screen bearing that
+    /// was drawn, applying the sign of the displayed world half-axis.
+    pub(crate) fn depth_drag_plane(&self, handle: &ModelHandle) -> Option<Plane> {
+        let i = AXES.iter().position(|&(normal, _)| normal == handle.normal)?;
+        if handle.normal.cross(self.to_eye).len() >= DEPTH_OUTER {
+            return None;
         }
+        let x = self.directions[i] * self.displayed[i].dot(handle.normal);
+        Some(Plane { origin: handle.point(), x, y: self.camera.back().cross(x) })
     }
 
     fn screen_point(&self, offset: Vec3) -> [f64; 2] {
@@ -333,7 +388,7 @@ impl MoveHandles {
         }
         let axes = AXES.into_iter().zip(self.directions).enumerate().filter_map(|(i, ((normal, parameter), direction))| {
             let tip = self.tip_offset(i);
-            let distance = if direction == Vec3::ZERO { relative.dist(tip) } else { relative.dist_to_segment(direction * AXIS_STEM_START, tip) };
+            let distance = relative.dist_to_segment(direction * AXIS_STEM_START, tip);
             (distance <= 16.).then_some((MoveGrip::Axis(normal, parameter), distance))
         });
         let rotations = AXES.into_iter().zip(ROTATIONS).enumerate().filter_map(|(i, ((normal, _), key))| {
@@ -406,12 +461,8 @@ impl MoveHandles {
         }
         for (i, direction) in self.directions.into_iter().enumerate() {
             let tip = self.tip_offset(i);
-            if direction == Vec3::ZERO {
-                stroke(scene, &[ring(tip, 7.)], foreground, 2.5);
-            } else {
-                let line = vec![world(direction * AXIS_STEM_START), world(tip)];
-                stroke(scene, &[line, arrowhead(tip, direction, 9., 5.)], foreground, 3.5);
-            }
+            let line = vec![world(direction * AXIS_STEM_START), world(tip)];
+            stroke(scene, &[line, arrowhead(tip, direction, 9., 5.)], foreground, 3.5);
         }
         for i in 0..3 {
             let Some(arc) = self.visible_arc(i) else { continue };

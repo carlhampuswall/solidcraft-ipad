@@ -5019,6 +5019,7 @@ private extension FoundationController {
         let original = "Move block"
         let size: [Double] = [rotate ? 32 : 20, 20, 20]
         var orbitMeasurements: NativeSession.MoveOrbitMeasurements?
+        var endOnFrames: [String: [String: [Double]]] = [:]
         var captures: [String] = []
         var finished = false
         var translation = ""
@@ -5038,6 +5039,7 @@ private extension FoundationController {
                 report["orbit_max_axis_radius_change_points"] = orbitMeasurements.axisRadiusChange
                 report["underside_min_axis_spacing_points"] = orbitMeasurements.undersideMinTipSpacing
             }
+            if !endOnFrames.isEmpty { report["end_on_capture_pixels"] = endOnFrames }
             do { try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys, .prettyPrinted])
                 .write(to: directory.appendingPathComponent("body-move-check.json"), options: .atomic) }
             catch { NSLog("Body move report failed: %@", String(describing: error)) }
@@ -5159,6 +5161,54 @@ private extension FoundationController {
                 }) { dragPlane(form) }
             }
         }
+        func restoreIsometric(_ next: @escaping () -> Void) {
+            let epoch = canvas.cameraEpoch
+            session.command("view.isometric") { result in
+                if case .failure(let error) = result { finish(error.description); return }
+                wait("Restored isometric", until: { self.canvas.cameraEpoch != epoch &&
+                    self.viewPresentation?.camera.standardView == "isometric" && hittable(self.moveCopyButton) }, then: next)
+            }
+        }
+        func endOnOrbit(_ start: CGPoint, then next: @escaping () -> Void) {
+            stage = "Presented end-on orbit"
+            let angles = [9.0, 4, 0, -4, -9]
+            session.developmentOrbitContact(.began, at: start) { result in
+                switch result {
+                case .failure(let error): finish(error.description)
+                case .success(let initial):
+                    func move(_ index: Int) {
+                        let degrees = angles[min(index, angles.count - 1)]
+                        let pitch = degrees * .pi / 180, yaw = -Double.pi / 2
+                        let point = CGPoint(x: start.x + (yaw - initial.yaw) / 0.008,
+                                            y: start.y + (pitch - initial.pitch) / 0.008)
+                        let ended = index == angles.count
+                        self.session.developmentOrbitContact(ended ? .ended : .moved, at: point) { result in
+                            switch result {
+                            case .failure(let error): finish(error.description)
+                            case .success(let frame):
+                                guard abs(frame.yaw - yaw) < 0.002, abs(frame.pitch - pitch) < 0.002 else {
+                                    finish("Finger missed the requested end-on view"); return
+                                }
+                                if ended { restoreIsometric(next); return }
+                                let name = "end-on-" + String(index)
+                                let surface: UIView = self.view.window ?? self.view
+                                let scale = UIGraphicsImageRendererFormat.default().scale
+                                var pixels: [String: [Double]] = ["scale": [scale]]
+                                for key in ["center", "x", "y", "z"] {
+                                    guard let p = frame.handles[key], p.count == 2 else { finish("Missing " + key); return }
+                                    let q = self.canvas.convert(CGPoint(x: p[0], y: p[1]), to: surface)
+                                    pixels[key] = [q.x * scale, q.y * scale]
+                                }
+                                capture(name)
+                                endOnFrames["body-move-" + name + ".png"] = pixels
+                                move(index + 1)
+                            }
+                        }
+                    }
+                    move(0)
+                }
+            }
+        }
         func orbit(_ form: ModellingInspector, then next: @escaping () -> Void) {
             guard rotate else { next(); return }
             stage = "One-finger orbit"
@@ -5175,12 +5225,7 @@ private extension FoundationController {
                           self.state?.modelling?.timeline.count == 1 else { finish("Orbit edited the selected body"); return }
                     orbitMeasurements = deviation
                     capture("orbit")
-                    let orbited = self.canvas.cameraEpoch
-                    self.session.command("view.isometric") { result in
-                        if case .failure(let error) = result { finish(error.description); return }
-                        wait("Restored isometric", until: { self.canvas.cameraEpoch != orbited &&
-                            self.viewPresentation?.camera.standardView == "isometric" && hittable(self.moveCopyButton) }, then: next)
-                    }
+                    restoreIsometric { endOnOrbit(deviation.touchDown, then: next) }
                 }
             }
         }

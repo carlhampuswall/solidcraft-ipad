@@ -15,14 +15,20 @@ use crate::{
     move_handles::MoveGrip,
 };
 
-fn model_drag_plane(handle: &ModelHandle, camera: &Camera, drag: Option<MoveDrag>) -> Option<Plane> {
-    match drag {
-        Some(MoveDrag::Translate { plane: Some(plane), .. }) => Some(Plane { origin: handle.point(), ..plane }),
-        Some(_) => {
-            let (x, y, _) = camera.basis();
-            Some(Plane { origin: handle.point(), x, y })
+impl Viewport {
+    fn model_drag_plane(&self, handle: &ModelHandle, drag: Option<MoveDrag>) -> Option<Plane> {
+        match drag {
+            Some(MoveDrag::Axis(plane)) => Some(plane),
+            Some(MoveDrag::Translate { plane: Some(plane), .. }) => Some(Plane { origin: handle.point(), ..plane }),
+            Some(_) => {
+                let (x, y, _) = self.camera.basis();
+                Some(Plane { origin: handle.point(), x, y })
+            }
+            None => handle.interaction_plane(&self.camera),
         }
-        None => handle.interaction_plane(camera),
+    }
+    fn move_axis_drag_plane(&self, handle: &ModelHandle) -> Option<Plane> {
+        self.move_handles().and_then(|arrows| arrows.depth_drag_plane(handle)).or_else(|| handle.interaction_plane(&self.camera))
     }
 }
 
@@ -154,6 +160,7 @@ pub(crate) enum EditState {
 }
 #[derive(Clone, Copy)]
 enum MoveDrag {
+    Axis(Plane),
     Translate { base: Vec3, plane: Option<Plane> },
     Rotate { grip: &'static str, previous: [f64; 2], radius: Option<Vec3> },
 }
@@ -778,6 +785,8 @@ impl Viewport {
                         h.distance = translation.dot(normal);
                         h.angular = false;
                         h.units = "mm".into();
+                        let Some(plane) = self.move_axis_drag_plane(&h) else { return false };
+                        move_drag = Some(MoveDrag::Axis(plane));
                     }
                     MoveGrip::Rotate(normal, key) => {
                         h.normal = normal;
@@ -798,7 +807,7 @@ impl Viewport {
                     return false;
                 }
             }
-            let Some(mut plane) = model_drag_plane(&h, &self.camera, move_drag) else {
+            let Some(mut plane) = self.model_drag_plane(&h, move_drag) else {
                 return false;
             };
             if h.translation.is_some() {
@@ -835,7 +844,9 @@ impl Viewport {
             if h.translation.is_some()
                 && let Some(edit) = &mut self.modelling
             {
-                if move_drag.is_some() || self.contacts.active_move_parameter.as_ref().is_some_and(|(_, parameter)| parameter != &h.parameter) {
+                if !matches!(move_drag, Some(MoveDrag::Axis(_)))
+                    || self.contacts.active_move_parameter.as_ref().is_some_and(|(_, parameter)| parameter != &h.parameter)
+                {
                     self.contacts.active_move_parameter = None;
                 }
                 edit.handle = Some(h);
@@ -897,7 +908,15 @@ impl Viewport {
                 let Some(h) = self.modelling.as_ref().and_then(|e| e.handle.as_ref()) else {
                     return;
                 };
-                let Some(mut plane) = model_drag_plane(h, &self.camera, d.move_drag) else {
+                // Keep the picked drag mapping until navigation rebases the
+                // contact, even when a long depth drag moves the pivot across
+                // the perspective camera's depth-cone boundary.
+                let drag_plane = if state == EditState::Rebase && matches!(d.move_drag, Some(MoveDrag::Axis(_))) {
+                    self.move_axis_drag_plane(h)
+                } else {
+                    self.model_drag_plane(h, d.move_drag)
+                };
+                let Some(mut plane) = drag_plane else {
                     return;
                 };
                 if h.translation.is_some() {
@@ -927,6 +946,7 @@ impl Viewport {
                 {
                     d.anchor_radius = h.distance;
                     match &mut d.move_drag {
+                        Some(MoveDrag::Axis(current)) => *current = plane,
                         Some(MoveDrag::Translate { base, .. }) => {
                             if let Some(translation) = h.translation {
                                 *base = translation;

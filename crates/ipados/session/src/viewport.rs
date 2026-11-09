@@ -110,6 +110,7 @@ pub struct Viewport {
     pub(crate) sketch_rotation_snap: bool,
     pub(crate) direct_handles: bool,
     pub(crate) move_display_signs: [f64; 3],
+    pub(crate) move_pole: Option<crate::move_handles::PoleBearing>,
     pub(crate) drag_step_mm: f64,
     pub(crate) automatic_subtract: bool,
     pub(crate) show_extrusion_drag_outline: bool,
@@ -158,6 +159,7 @@ impl Default for Viewport {
             sketch_rotation_snap: true,
             direct_handles: true,
             move_display_signs: crate::move_handles::HOME_SIGNS,
+            move_pole: None,
             drag_step_mm: 0.1,
             automatic_subtract: true,
             show_extrusion_drag_outline: true,
@@ -563,6 +565,10 @@ impl Viewport {
             }
             self.camera.set_view(standard);
             self.move_display_signs = crate::move_handles::HOME_SIGNS;
+            self.move_pole = None;
+            if self.modelling.as_ref().is_some_and(|edit| edit.operation == "solid.move") {
+                self.highlight_key = None;
+            }
         } else {
             match id {
                 "view.navigate" => {

@@ -1411,7 +1411,43 @@ final class NativeSession {
         }
     }
 
-    typealias MoveOrbitMeasurements = (rotationProjectionError: Double, axisRadiusChange: Double, undersideMinTipSpacing: Double)
+    typealias MoveOrbitFrame = (yaw: Double, pitch: Double, handles: [String: [Double]])
+
+    /// Send one sample from a held finger and wait for the matching Metal frame before
+    /// the device fixture captures its pixels and advances to the next position.
+    func developmentOrbitContact(_ phase: InputSample.Phase, at point: CGPoint,
+                                 completion: @escaping (Result<MoveOrbitFrame, BridgeError>) -> Void) {
+        let error = BridgeError(code: "orbit_contact", message: "End-on orbit lost its viewport or Move draft")
+        guard alive, let ticket = lifecycle.ticket else { completion(.failure(error)); return }
+        display.async { [weak self, state, lifecycle] in
+            do {
+                let snapshot = try state.request(Data("{\"kind\":\"snapshot\"}".utf8), lane: .viewport)
+                let before = try JSONDecoder().decode(DevelopmentViewport.self, from: snapshot).result
+                guard let metrics = before.metrics, before.model_token != nil else { throw error }
+                var sample = InputSample(source: .finger, phase: phase, id: 9430,
+                    x_points: point.x, y_points: point.y, x_pixels: point.x * metrics.scale, y_pixels: point.y * metrics.scale,
+                    scale: metrics.scale, timestamp: ProcessInfo.processInfo.systemUptime, pressure: nil, altitude: nil,
+                    geometry_revision: before.geometry_revision, consumed: false, shift: false, button: 0, scroll: 0)
+                sample.viewport_epoch = before.viewport_epoch; sample.camera_epoch = before.camera_epoch
+                sample.document_id = before.document_id; sample.display_preview = before.preview == true
+                let reply = try state.request(Data("{\"kind\":\"input\",\"event\":".utf8) + JSONEncoder().encode(sample) + Data("}".utf8), lane: .viewport)
+                let after = try JSONDecoder().decode(DevelopmentViewport.self, from: reply).result
+                guard after.model_token == before.model_token, after.document_id == before.document_id, after.geometry_revision == before.geometry_revision,
+                      after.selection == before.selection, after.model_handle_held != true, let handles = after.move_handles,
+                      let yaw = after.camera?.yaw, let pitch = after.camera?.pitch else { throw error }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.alive, lifecycle.accepts(ticket) else { return }
+                    self.selectionCheckFrame = (after, { result in completion(result.map { _ in (yaw, pitch, handles) }) })
+                    self.redraw()
+                }
+            } catch {
+                let failure = BridgeState.error(error)
+                DispatchQueue.main.async { completion(.failure(failure)) }
+            }
+        }
+    }
+
+    typealias MoveOrbitMeasurements = (rotationProjectionError: Double, axisRadiusChange: Double, undersideMinTipSpacing: Double, touchDown: CGPoint)
 
     /// Orbit the disposable box into the opposite underside view. In each visible octant,
     /// check the translation radii and independently project the camera-facing rotation grips.
@@ -1521,7 +1557,7 @@ final class NativeSession {
                     return hypot(a.x - b.x, a.y - b.y)
                 }.min() ?? 0
                 guard spacing > axes[0].1 else { throw error("Underside translation tips overlap") }
-                let final = report, deviation = (maxError, radiusChange, spacing)
+                let final = report, deviation = (maxError, radiusChange, spacing, start)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.alive, lifecycle.accepts(ticket) else { return }
                     self.selectionCheckFrame = (final, { result in completion(result.map { _ in deviation }) })

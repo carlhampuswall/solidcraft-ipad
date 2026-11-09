@@ -9564,7 +9564,8 @@ fn body_move_handles_keep_depth_and_side_on_axes_reachable() {
     let arrows = &view.diagnostic()["move_handles"];
     assert_ne!(arrows["z"], arrows["center"], "the end-on axis leaves the pivot free");
     let depth: [f64; 2] = serde_json::from_value(arrows["z"].clone()).unwrap();
-    let end = [depth[0], depth[1] - 20.];
+    let center: [f64; 2] = serde_json::from_value(arrows["center"].clone()).unwrap();
+    let end = [depth[0] + 0.35 * (depth[0] - center[0]), depth[1] + 0.35 * (depth[1] - center[1])];
     feed(&mut view, InputSource::Finger, InputPhase::Began, 91, depth, 1.);
     feed(&mut view, InputSource::Finger, InputPhase::Ended, 91, end, 2.);
     let work = view.take_tool_work().unwrap();
@@ -9587,41 +9588,143 @@ fn body_move_handles_keep_depth_and_side_on_axes_reachable() {
 }
 
 #[test]
-fn off_center_perspective_axis_uses_its_depth_ring_for_pencil_drag() {
-    use solidcraft_render::Scene;
+fn off_center_perspective_axis_uses_its_end_on_arrow_for_pencil_drag() {
+    for sign in [-1., 1.] {
+        let (adapter, mut view) = proof();
+        let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
+        let edit = adapter.begin_model(755, Some("solid.move"), None, &[Sel::Body { name }]).unwrap();
+        let pivot = edit.handle.as_ref().unwrap().point();
+        view.begin_model(edit).unwrap();
+        view.camera.fov = 0.8;
+        view.camera.pitch = sign * (std::f64::consts::FRAC_PI_2 - 0.22);
+        // Aim off-center while keeping the eye on the line through the body's Z axis.
+        view.camera.target = pivot + (Vec3::Z * sign - view.camera.back()) * view.camera.distance;
+        view.changed();
+        assert!((view.camera.eye() - pivot).normalized().unwrap().dist(Vec3::Z * sign) < 1e-9);
+        assert!(view.camera.back().cross(Vec3::Z).len() > 0.2);
+        let handles = view.move_handles().unwrap();
+        let tip = handles.tip_for("translate_z").unwrap();
+        let center = point(&view, pivot);
+        let end = [tip[0] + 0.35 * (tip[0] - center[0]), tip[1] + 0.35 * (tip[1] - center[1])];
+        let camera = view.camera;
+        feed(&mut view, InputSource::Pencil, InputPhase::Began, 92, tip, 1.);
+        feed(&mut view, InputSource::Pencil, InputPhase::Ended, 92, end, 2.);
+        let shift = view.model_edit(755).unwrap().handle.as_ref().unwrap().translation.unwrap();
+        assert!(shift.z * sign > 0. && shift.x.abs() < 1e-7 && shift.y.abs() < 1e-7);
+        assert_eq!(view.camera, camera);
+    }
+}
+
+#[test]
+fn perspective_depth_drag_keeps_its_contact_plane_as_the_body_moves() {
+    let (adapter, mut view) = proof();
+    let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
+    let edit = adapter.begin_model(755, Some("solid.move"), None, &[Sel::Body { name }]).unwrap();
+    let pivot = edit.handle.as_ref().unwrap().point();
+    view.begin_model(edit).unwrap();
+    view.camera.target = pivot;
+    view.camera.fov = 1.2;
+    view.camera.pitch = std::f64::consts::FRAC_PI_2 - 0.16;
+    view.drag_step_mm = 0.;
+    view.changed();
+    let camera = view.camera;
+    let center = point(&view, pivot);
+    let tip = view.move_handles().unwrap().tip_for("translate_z").unwrap();
+    let dx = tip[0] - center[0];
+    let dy = tip[1] - center[1];
+    let at = |points: f64| [tip[0] + points * dx / dx.hypot(dy), tip[1] + points * dy / dx.hypot(dy)];
+    let mm_per_point = 2. * camera.distance * (0.5 * camera.fov).tan() / view.metrics.height_points;
+    feed(&mut view, InputSource::Pencil, InputPhase::Began, 92, tip, 0.);
+    for travel in [80., 160.] {
+        feed(&mut view, InputSource::Pencil, InputPhase::Moved, 92, at(travel), travel);
+        let handle = view.model_edit(755).unwrap().handle.unwrap();
+        let expected = Vec3::Z * (travel * mm_per_point);
+        assert!(handle.translation.unwrap().dist(expected) < 1e-6, "depth response changed on the same stroke");
+        // Moving towards the perspective eye has already taken the body out of the depth cone.
+        assert!((camera.eye() - handle.point()).normalized().unwrap().cross(Vec3::Z).len() > 0.18);
+    }
+    feed(&mut view, InputSource::Pencil, InputPhase::Ended, 92, at(160.), 161.);
+    assert_eq!(view.camera, camera);
+}
+
+#[test]
+fn one_finger_orbit_keeps_each_translation_arrow_full_sized_through_its_end_on_view() {
+    use solidcraft_engine::view::Palette;
+    use solidcraft_render::UpAxis;
 
     let (adapter, mut view) = proof();
     let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
     let edit = adapter.begin_model(755, Some("solid.move"), None, &[Sel::Body { name }]).unwrap();
     let pivot = edit.handle.as_ref().unwrap().point();
     view.begin_model(edit).unwrap();
-    view.camera.fov = 0.8;
-    view.camera.pitch = std::f64::consts::FRAC_PI_2 - 0.22;
-    // Aim off-center with the actual eye still directly above the body's Z axis.
-    view.camera.target = pivot + (Vec3::Z - view.camera.back()) * view.camera.distance;
-    view.changed();
-    assert!((view.camera.eye() - pivot).normalized().unwrap().dist(Vec3::Z) < 1e-9);
-    assert!(view.camera.back().cross(Vec3::Z).len() > 0.2);
-    let handles = view.move_handles().unwrap();
-    let tip = handles.tip_for("translate_z").unwrap();
-    let mut scene = Scene::default();
-    handles.draw(&mut scene, view.metrics.scale);
-    assert!(
-        scene.lines.iter().any(|line| {
-            line.points.len() >= 12
-                && line.points.iter().all(|&p| {
-                    let [x, y] = point(&view, p);
-                    ((x - tip[0]).hypot(y - tip[1]) - 7.).abs() < 1e-5
-                })
-        }),
-        "expected an end-on ring centered on the Z drag target"
-    );
-    let camera = view.camera;
-    feed(&mut view, InputSource::Pencil, InputPhase::Began, 92, tip, 1.);
-    feed(&mut view, InputSource::Pencil, InputPhase::Ended, 92, [tip[0], tip[1] - 20.], 2.);
-    let shift = view.model_edit(755).unwrap().handle.as_ref().unwrap().translation.unwrap();
-    assert!(shift.z > 0. && shift.x.abs() < 1e-7 && shift.y.abs() < 1e-7);
-    assert_eq!(view.camera, camera);
+    let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    // In Y-up the orbit can travel through world Z without reaching the pitch limit.
+    for (axis, pole_key, up, yaw) in
+        [(Vec3::X, "x", UpAxis::Z, -std::f64::consts::FRAC_PI_2), (Vec3::Y, "y", UpAxis::Z, std::f64::consts::PI), (Vec3::Z, "z", UpAxis::Y, 0.)]
+    {
+        for fov in [0., 0.65] {
+            view.camera.up = up;
+            view.camera.target = pivot;
+            view.camera.yaw = yaw;
+            view.camera.pitch = 0.32;
+            view.camera.fov = fov;
+            view.changed();
+            let start = [65., 190.];
+            feed(&mut view, InputSource::Finger, InputPhase::Began, 91, start, 0.);
+            let mut baseline = None;
+            let mut previous = None;
+            for i in 0..=160 {
+                let dy = 0.5 * f64::from(i);
+                let sample = feed(&mut view, InputSource::Finger, InputPhase::Moved, 91, [start[0], start[1] - dy], dy + 1.);
+                let frame = view.snapshot().unwrap();
+                let screen = |world| project(frame.view_proj, world, view.metrics.pixels()).unwrap().map(|c| c / view.metrics.scale);
+                if i == 80 {
+                    assert!(frame.camera.back().cross(axis).len() < 1e-7, "orbit missed exact alignment with {axis:?}");
+                }
+                for key in ["x", "y", "z"] {
+                    let tip = serde_json::from_value(sample["move_handles"][key].clone()).unwrap();
+                    // Inspect the cached scene and matrix actually submitted to the renderer.
+                    let mut visible = frame.highlight.lines.iter().filter(|l| l.on_top && l.color == Palette::DEFAULT.background.0);
+                    let shaft = visible
+                        .clone()
+                        .find(|l| l.points.len() == 2 && distance(screen(l.points[1]), tip) < 1e-6)
+                        .unwrap_or_else(|| panic!("missing {key} shaft at {i}, orbit axis {axis:?}"));
+                    let head = visible
+                        .find(|l| l.points.len() == 3 && distance(screen(l.points[1]), tip) < 1e-6)
+                        .unwrap_or_else(|| panic!("missing {key} head at {i}, orbit axis {axis:?}"));
+                    if key == pole_key {
+                        let tail = screen(shaft.points[0]);
+                        let direction = Vec3::new(tip[0] - tail[0], tip[1] - tail[1], 0.).normalized().unwrap();
+                        if let Some(last) = previous {
+                            // A half-point finger move turns the camera by 0.23°. Reject a
+                            // quadrant jump as the other axes swap their camera-facing ends.
+                            assert!(direction.dot(last) > 25_f64.to_radians().cos(), "{key} jumped at step {i}, fov={fov}");
+                        }
+                        previous = Some(direction);
+                    }
+                    let left = screen(head.points[0]);
+                    let right = screen(head.points[2]);
+                    let dimensions = [
+                        distance(screen(pivot), tip),
+                        distance(screen(shaft.points[0]), tip),
+                        distance(left, right),
+                        distance(left, tip),
+                        distance(right, tip),
+                        shaft.width,
+                        head.width,
+                    ];
+                    let reference = baseline.get_or_insert(dimensions);
+                    assert!(
+                        dimensions.into_iter().zip(*reference).all(|(v, expected)| (v - expected).abs() < 1e-6),
+                        "{key} resized at step {i}, orbit axis {axis:?}, fov={fov}: {dimensions:?} vs {reference:?}"
+                    );
+                }
+            }
+            assert!(view.camera.pitch < -0.31);
+            feed(&mut view, InputSource::Finger, InputPhase::Ended, 91, [start[0], start[1] - 80.], 82.);
+            assert!(view.take_tool_work().is_none());
+        }
+    }
 }
 
 #[test]
