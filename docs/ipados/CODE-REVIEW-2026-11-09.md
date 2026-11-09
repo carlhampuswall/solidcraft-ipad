@@ -13,7 +13,7 @@ Keep subsequent work on the shared `develop` checkout.
 
 | Review area | Status |
 | --- | --- |
-| Development tooling, build integration and assets | Task protocol, CI test grading, assets, icons and catalogue lists checked. Native resource packaging pending. |
+| Development tooling, build integration and assets | Reviewed. Task protocol, CI grading, resources, assets and catalogue lists checked. |
 | Project library, references and browser | Pending |
 | Native workspace, input, session lifecycle and presentation | Pending |
 | Rust session, bridge, renderer and native ABI | Assembly and sketch projection checked. Host/FFI batch and full adapter grading pending. |
@@ -38,6 +38,11 @@ the workflow before its build step on the known chamfer failure. Local execution
 of the revised adapter test and grading commands ran all 349 tests, with 348
 passing and only the listed chamfer failure. The hosted workflow was not run.
 The asset check verified attribution for 1,085 files. Icon and list checks passed.
+
+The native resource generator used to discard 26 locales because they lacked
+iPad-specific keys. The built app now contains the native command labels from
+all 35 source catalogues. The Swift harness also verifies regional fallback and
+Simplified/Traditional Chinese selection for Apple language identifiers.
 
 ### Assembly browsing
 

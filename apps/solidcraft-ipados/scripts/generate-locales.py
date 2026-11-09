@@ -27,7 +27,6 @@ def extract(repository: pathlib.Path) -> dict[str, dict[str, str]]:
     return {
         locale: {key: value for key, value in messages.items() if key.startswith(("ui.ipados.", "cmd.")) or key in MODELLING_LABELS}
         for locale, messages in catalogues.items()
-        if any(key.startswith("ui.ipados.") for key in messages)
     }
 
 

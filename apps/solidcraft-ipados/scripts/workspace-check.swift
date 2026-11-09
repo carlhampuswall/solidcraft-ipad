@@ -8,6 +8,13 @@ struct WorkspaceChecks {
     }
 
     static func main() throws {
+        try require(NativeText.catalogueIDs(for: "zh-Hant-TW").first == "zh-TW" &&
+                    NativeText.catalogueIDs(for: "zh-HK").first == "zh-TW" &&
+                    NativeText.catalogueIDs(for: "zh-Hans-TW") == ["zh"],
+                    "Chinese locale matching lost the preferred script")
+        try require(NativeText.catalogueIDs(for: "en_GB") == ["en-GB", "en"] &&
+                    NativeText.catalogueIDs(for: "sv-SE") == ["sv-SE", "sv"],
+                    "regional catalogues must fall back to their base language")
         try require(ToolLabels.restored(nil) && ToolLabels.restored(true) && !ToolLabels.restored(false),
                     "tool labels lost their visible default or saved icon-only setting")
         for height in [CGFloat(32), 44, 52, 80] {
