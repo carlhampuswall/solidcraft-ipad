@@ -5199,9 +5199,15 @@ private extension FoundationController {
                                     let q = self.canvas.convert(CGPoint(x: p[0], y: p[1]), to: surface)
                                     pixels[key] = [q.x * scale, q.y * scale]
                                 }
-                                capture(name)
-                                endOnFrames["body-move-" + name + ".png"] = pixels
-                                move(index + 1)
+                                // The bridge has submitted the Metal frame; the compositor may
+                                // still display its predecessor. Hold this same finger position
+                                // for several refreshes before UIKit reads the composited image.
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                                    guard !finished else { return }
+                                    capture(name)
+                                    endOnFrames["body-move-" + name + ".png"] = pixels
+                                    move(index + 1)
+                                }
                             }
                         }
                     }
