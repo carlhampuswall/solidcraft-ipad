@@ -6,8 +6,11 @@ on:
     paths:
       - '.github/workflows/ipados-build.yml'
       - 'apps/solidcraft-ipados/**'
-      - 'assets/locales/en.json'
-      - 'assets/locales/pending/ipados-*.json'
+      - 'assets/icons/**'
+      - 'assets/locales/**'
+      - '.config/nextest.toml'
+      - 'tests/KNOWN_FAILING_TESTS'
+      - 'xtask/src/known_failing.rs'
       - 'crates/ipados/**'
       - 'crates/engine/**'
       - 'crates/doc/**'
@@ -47,8 +50,16 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy --target aarch64-apple-ios --target wasm32-unknown-unknown
           rustup run 1.95.0 rustc --version
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # same nextest installer as CI
+        with:
+          tool: cargo-nextest
       - name: Adapter and ABI tests
-        run: cargo +1.95.0 test --locked --profile ci -p solidcraft-ipados-session -p solidcraft-ipados-bridge --lib
+        run: |
+          status=0
+          cargo +1.95.0 nextest run --locked --cargo-profile ci --profile ci --ignore-default-filter \
+            -p solidcraft-ipados-session -p solidcraft-ipados-bridge --lib || status=$?
+          if [ "$status" -ne 0 ] && [ "$status" -ne 100 ]; then exit "$status"; fi
+          cargo +1.95.0 xtask known-failing --junit target/nextest/ci/junit.xml
       - name: Shared CAD dependency boundary
         run: |
           set -o pipefail
@@ -61,6 +72,8 @@ jobs:
         run: cargo +1.95.0 check --locked --profile ci --target wasm32-unknown-unknown -p solidcraft-ipados-session -p solidcraft-ipados-bridge --lib
       - name: Unsigned iPad device application build
         run: sh apps/solidcraft-ipados/scripts/build.sh
+      - name: Native workspace and resource checks
+        run: sh apps/solidcraft-ipados/scripts/check-workspace.sh
       - name: Verification limits
         if: always()
         run: |

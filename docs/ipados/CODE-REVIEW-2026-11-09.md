@@ -13,7 +13,7 @@ Keep subsequent work on the shared `develop` checkout.
 
 | Review area | Status |
 | --- | --- |
-| Development tooling, build integration and assets | Task protocol checked. Resource generation and build integration pending. |
+| Development tooling, build integration and assets | Task protocol, CI test grading, assets, icons and catalogue lists checked. Native resource packaging pending. |
 | Project library, references and browser | Pending |
 | Native workspace, input, session lifecycle and presentation | Pending |
 | Rust session, bridge, renderer and native ABI | Assembly and sketch projection checked. Host/FFI batch and full adapter grading pending. |
@@ -31,6 +31,13 @@ an explicit request for engine tests. A failing CLI regression reproduced this
 with a fake Cargo. The helper now accepts a targeted check for that path and
 still runs its built-in checks for other paths in the batch. All 19 protocol
 tests passed, including explicit full CI, cache reuse and iPad reservation.
+
+The iPad workflow now uses the repository's nextest/JUnit grader and runs
+the native workspace harness. An ordinary Cargo test exit previously stopped
+the workflow before its build step on the known chamfer failure. Local execution
+of the revised adapter test and grading commands ran all 349 tests, with 348
+passing and only the listed chamfer failure. The hosted workflow was not run.
+The asset check verified attribution for 1,085 files. Icon and list checks passed.
 
 ### Assembly browsing
 
