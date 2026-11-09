@@ -11733,6 +11733,8 @@ fn sketch_projection_individual_construction_is_linked_and_one_undo() {
 #[test]
 fn sketch_projection_all_includes_lone_points_and_can_create_detached_profiles() {
     let (mut a, source, target) = projection_fixture();
+    // The explicit native form selection wins over the engine default.
+    a.session.project_construction = true;
     let choices = a.projection_sources();
     assert_eq!(choices.len(), 1);
     assert_eq!(choices[0]["id"], source);

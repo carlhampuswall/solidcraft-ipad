@@ -97,7 +97,7 @@ impl SessionAdapter {
             .collect()
     }
 
-    /// Validate the pinned form, then compose Project and Construction on scratch.
+    /// Validate the pinned form and its projected geometry on scratch.
     /// Nothing is adopted until every command and the resulting scene have succeeded.
     pub fn project_sketch(&mut self, request: SketchProjection) -> Result<(Value, Arc<SceneSnapshot>), AdapterError> {
         if request.document_id != self.session.document_id
@@ -129,26 +129,15 @@ impl SessionAdapter {
         if refs.is_empty() || refs.len() > 1000 {
             return Err(error("bad_params", "ui.ipados.projection.limit"));
         }
-        let mut commands: Vec<(String, Value)> = vec![("sketch.project".into(), json!({"refs":refs,"projection_link":request.linked}))];
+        let params = json!({"refs":refs,"projection_link":request.linked,"construction":request.construction});
         let mut scratch = self.session.scratch();
-        let reply = scratch.execute(&commands[0].0, &commands[0].1)?;
-        let curves: Vec<_> =
-            reply["links"].as_array().into_iter().flatten().flat_map(|l| l["curves"].as_array().into_iter().flatten().cloned()).collect();
-        if request.construction && !curves.is_empty() {
-            commands.push(("sketch.construction".into(), json!({"curves":curves,"value":true})));
-        }
-        let transaction = self.session.scratch().compute_commands(&commands, None)?;
-        // Build display data before changing the authoritative design.
-        for (id, params) in commands.iter().skip(1) {
-            scratch.execute(id, params)?;
-        }
+        let reply = scratch.execute("sketch.project", &params)?;
         let revision = self.geometry_revision.checked_add(1).ok_or_else(|| error("revision_limit", "geometry revision exhausted"))?;
         let mut display = Self { session: scratch, geometry_revision: revision, workspace_cache: None };
         let mut snapshot = display.snapshot()?;
         let model = Arc::get_mut(&mut snapshot).ok_or_else(|| error("projection", "prepared scene must have unique ownership"))?;
-        let replies = self.session.accept_commands(transaction)?;
-        // One confirmation is one undo step, including Construction.
-        self.session.undo.truncate(self.session.undo.len().saturating_sub(replies.len().saturating_sub(1)));
+        let transaction = self.session.scratch().compute_commands(&[("sketch.project".into(), params)], None)?;
+        self.session.accept_commands(transaction)?;
         self.geometry_revision = revision;
         model.revision = self.session.revision;
         Ok((reply, snapshot))
