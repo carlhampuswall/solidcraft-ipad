@@ -242,14 +242,14 @@ impl ModelHandle {
     /// A nearly end-on axis has too little screen travel to resolve depth reliably.
     /// Use the same upward screen direction for the arrow and the drag in that view.
     pub(crate) fn drag_axis(&self, camera: &solidcraft_render::Camera) -> solidcore_record::Vec3 {
-        if self.normal.cross(camera.back()).len() < 0.1 { camera.basis().1 } else { self.normal }
+        if self.normal.cross(self.eye_direction(camera)).len() < 0.1 { camera.basis().1 } else { self.normal }
     }
     pub(crate) fn interaction_plane(&self, camera: &solidcraft_render::Camera) -> Option<solidcore_record::Plane> {
         Some(if self.angular {
             solidcore_record::Plane { origin: self.origin, x: self.arm, y: self.normal.cross(self.arm) }
         } else {
             let axis = self.drag_axis(camera);
-            solidcore_record::Plane { origin: self.origin, x: axis, y: camera.back().cross(axis).normalized()? }
+            solidcore_record::Plane { origin: self.origin, x: axis, y: self.eye_direction(camera).cross(axis).normalized()? }
         })
     }
     pub(crate) fn proposal(&self, anchor: solidcore_record::Vec3, point: solidcore_record::Vec3, value: f64, axis: solidcore_record::Vec3) -> f64 {

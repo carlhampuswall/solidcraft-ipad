@@ -65,12 +65,18 @@ physical finger delivery on iPad remains a separate check.
 
 In Select, double-click a body with the primary pointer or double-tap it with a
 finger or Pencil to select that body and open Move/Copy. A face, edge or vertex
-hit identifies its owning body. Drag the coloured X, Y or Z arrow at the body
-to translate it, or enter the three distances in the inspector. When an axis
-points towards the camera, its handle is a ring at the centre. Drag the ring
-upward for positive travel. Switch on **Create copy** to keep the original in
-place and move a copy. Apply saves the move or copy in one undo step. Cancel
-discards the preview.
+hit identifies its owning body. Drag a straight arrow for X, Y or Z travel,
+a flat pad for movement in the XY, YZ or ZX plane, or the centre grip to move
+freely across the view. The handles face the camera as you orbit. Pads and
+rotation arcs hide when their plane is nearly edge-on. An axis pointing
+towards the camera has a separate ring. Drag it upward for positive travel.
+Dragging a curved arrow turns the body about its axis. Tap the distance
+or angle beside the active arrow to enter an exact value.
+
+Drag the canvas with one finger to orbit while Move/Copy is open. Switch on
+**Create copy** beside the handles to keep the original in place. Apply saves
+the translations and rotations together in one undo step. Cancel discards the
+preview.
 
 Turn off **Settings → Selection → Double-tap a body to move it** to restore the earlier solid
 double-click behaviour (`SolidCraft.workspace.doubleTapBodyMove`). With Move

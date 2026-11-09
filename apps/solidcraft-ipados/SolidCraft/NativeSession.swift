@@ -1411,10 +1411,10 @@ final class NativeSession {
         }
     }
 
-    typealias MoveOrbitMeasurements = (rotationProjectionError: Double, axisRadiusChange: Double)
+    typealias MoveOrbitMeasurements = (rotationProjectionError: Double, axisRadiusChange: Double, undersideMinTipSpacing: Double)
 
-    /// Orbit the disposable box through an X/Y overlap. Compare the translation tips'
-    /// screen radii and independently project the rotation grips after each finger event.
+    /// Orbit the disposable box into the opposite underside view. In each visible octant,
+    /// check the translation radii and independently project the camera-facing rotation grips.
     func developmentMoveOrbit(boxSize: [Double], clearCanvasPoints: [CGPoint],
                               completion: @escaping (Result<MoveOrbitMeasurements, BridgeError>) -> Void) {
         let error = { (message: String) in BridgeError(code: "move_orbit_check", message: message) }
@@ -1439,15 +1439,16 @@ final class NativeSession {
                     var world = center; world[i] += 1
                     return try project(world)
                 }
-                var anchors: [String: [Double]] = [:]
-                for (i, key) in ["rotate_x", "rotate_y", "rotate_z"].enumerated() {
+                let rotationKeys = ["rotate_x", "rotate_y", "rotate_z"]
+                var radii: [[Double]] = []
+                for (i, key) in rotationKeys.enumerated() {
                     let u = (i + 1) % 3, v = (i + 2) % 3
                     let plane = CGAffineTransform(a: basis[u].x - pivot.x, b: basis[u].y - pivot.y,
                                                   c: basis[v].x - pivot.x, d: basis[v].y - pivot.y, tx: pivot.x, ty: pivot.y)
                     guard abs(plane.a * plane.d - plane.b * plane.c) > 1e-6 else { throw error("Start isometric to resolve " + key) }
                     let uv = try point(initial.move_handles?[key]).applying(plane.inverted())
-                    var world = center; world[u] += uv.x; world[v] += uv.y
-                    anchors[key] = world
+                    var radius = [0.0, 0.0, 0.0]; radius[u] = abs(uv.x); radius[v] = abs(uv.y)
+                    radii.append(radius)
                 }
                 var box = CGRect.null
                 for x in [0, boxSize[0]] {
@@ -1458,7 +1459,7 @@ final class NativeSession {
                         }
                     }
                 }
-                guard let start = clearCanvasPoints.first(where: { $0.y > 100 && !box.insetBy(dx: -8, dy: -8).contains($0) }) else {
+                guard let start = clearCanvasPoints.first(where: { $0.y > 160 && !box.insetBy(dx: -8, dy: -8).contains($0) }) else {
                     throw error("No clear canvas beside the projected fixture")
                 }
                 func axisRadius(_ key: String, _ frame: BridgeState.ViewportReport) throws -> Double {
@@ -1466,16 +1467,18 @@ final class NativeSession {
                     return hypot(tip.x - center.x, tip.y - center.y)
                 }
                 let axes = try ["x", "y", "z"].map { key in (key, try axisRadius(key, initial)) }
-                let dx: CGFloat = start.x < metrics.width_points / 2 ? 54 : -54
+                let dx: CGFloat = start.x < metrics.width_points / 2 ? 200 : -200
                 var report = initial
                 var maxError = 0.0
                 var radiusChange = 0.0
-                var crossedAlignment = false
+                var sawEdgeOn = false
                 let time = ProcessInfo.processInfo.systemUptime
-                for step in 0...17 {
-                    let fraction = Double(min(step, 16)) / 16
-                    let x = start.x + dx * fraction, y = start.y - 96 * fraction
-                    var sample = InputSample(source: .finger, phase: step == 0 ? .began : step == 17 ? .ended : .moved, id: 9420,
+                // Cross a side plane at isometric pitch, then cross XY into the underside.
+                // The path keeps all three shafts clear of the eye axis.
+                for step in 0...33 {
+                    let x = start.x + dx * Double(min(step, 16)) / 16
+                    let y = start.y - 154 * Double(min(max(step - 16, 0), 16)) / 16
+                    var sample = InputSample(source: .finger, phase: step == 0 ? .began : step == 33 ? .ended : .moved, id: 9420,
                         x_points: x, y_points: y, x_pixels: x * metrics.scale, y_pixels: y * metrics.scale, scale: metrics.scale,
                         timestamp: time + Double(step) / 60, pressure: nil, altitude: nil, geometry_revision: report.geometry_revision,
                         consumed: false, shift: false, button: 0, scroll: 0)
@@ -1486,25 +1489,39 @@ final class NativeSession {
                     guard report.geometry_revision == initial.geometry_revision, report.document_id == initial.document_id,
                           report.selection == initial.selection, report.model_token == initial.model_token,
                           report.model_handle_held != true, report.preview == initial.preview else { throw error("Orbit changed the Move draft") }
-                    // At zero pitch in this quadrant, +X and +Y point in the same screen direction.
-                    if let pitch = report.camera?.pitch, let yaw = report.camera?.yaw, abs(pitch) < 0.03,
-                       (-Double.pi / 2..<0).contains(yaw) { crossedAlignment = true }
                     for (axis, initialRadius) in axes {
                         let change = abs(try axisRadius(axis, report) - initialRadius)
                         guard change < 0.5 else { throw error("\(axis) translation tip changed radius by \(change) at step \(step)") }
                         radiusChange = max(radiusChange, change)
                     }
-                    for (key, world) in anchors {
+                    guard let yaw = report.camera?.yaw, let pitch = report.camera?.pitch else { throw error("Missing orbit angles") }
+                    let back = [-sin(yaw) * cos(pitch), -cos(yaw) * cos(pitch), sin(pitch)]
+                    for (i, key) in rotationKeys.enumerated() {
+                        if abs(back[i]) < 0.10 {
+                            guard report.move_handles?[key] == nil else { throw error("Flattened grip still visible: " + key) }
+                            if i == 2 { sawEdgeOn = true }
+                            continue
+                        }
+                        // At a silhouette, a small dead band retains the last signed bearing.
+                        // Compare against an unambiguous camera-facing projection on either side.
+                        guard abs(back[i]) > 0.25, abs(back[(i + 1) % 3]) > 0.10, abs(back[(i + 2) % 3]) > 0.10 else { continue }
+                        let world = (0..<3).map { j in center[j] + radii[i][j] * (back[j] >= 0 ? 1 : -1) }
                         let expected = try project(world), actual = try point(report.move_handles?[key])
                         let distance = hypot(actual.x - expected.x, actual.y - expected.y)
                         guard distance < 0.5 else { throw error("\(key) jumped \(distance) points during orbit step \(step)") }
                         maxError = max(maxError, distance)
                     }
                 }
-                guard let yaw = report.camera?.yaw, abs(yaw - initialYaw) > 0.3, crossedAlignment else {
-                    throw error("Finger orbit did not reach the X/Y overlap")
+                guard let yaw = report.camera?.yaw, let pitch = report.camera?.pitch, abs(yaw - initialYaw) > 1, pitch < -0.5, sawEdgeOn else {
+                    throw error("Finger orbit did not cross the edge-on orientation into the underside")
                 }
-                let final = report, deviation = (maxError, radiusChange)
+                let tips = try axes.map { try point(report.move_handles?[$0.0]) }
+                let spacing = (0..<3).map { i in
+                    let a = tips[i], b = tips[(i + 1) % 3]
+                    return hypot(a.x - b.x, a.y - b.y)
+                }.min() ?? 0
+                guard spacing > axes[0].1 else { throw error("Underside translation tips overlap") }
+                let final = report, deviation = (maxError, radiusChange, spacing)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.alive, lifecycle.accepts(ticket) else { return }
                     self.selectionCheckFrame = (final, { result in completion(result.map { _ in deviation }) })

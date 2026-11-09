@@ -109,6 +109,7 @@ pub struct Viewport {
     pub(crate) two_finger_twist: bool,
     pub(crate) sketch_rotation_snap: bool,
     pub(crate) direct_handles: bool,
+    pub(crate) move_display_signs: [f64; 3],
     pub(crate) drag_step_mm: f64,
     pub(crate) automatic_subtract: bool,
     pub(crate) show_extrusion_drag_outline: bool,
@@ -156,6 +157,7 @@ impl Default for Viewport {
             two_finger_twist: true,
             sketch_rotation_snap: true,
             direct_handles: true,
+            move_display_signs: crate::move_handles::HOME_SIGNS,
             drag_step_mm: 0.1,
             automatic_subtract: true,
             show_extrusion_drag_outline: true,
@@ -560,6 +562,7 @@ impl Viewport {
                 return Err(error("planar_view", "exit the sketch view explicitly before changing orientation"));
             }
             self.camera.set_view(standard);
+            self.move_display_signs = crate::move_handles::HOME_SIGNS;
         } else {
             match id {
                 "view.navigate" => {
@@ -1116,6 +1119,7 @@ impl Viewport {
     }
 
     pub(crate) fn changed(&mut self) {
+        self.update_move_display_signs();
         let plane = self.plane_preview.or_else(|| self.model.as_ref().and_then(|m| m.sketch_plane));
         let automatic = [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| {
             self.grid.integrated_axes

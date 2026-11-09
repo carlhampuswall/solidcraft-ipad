@@ -648,8 +648,7 @@ struct WorkspaceChecks {
         guard let move = MoveHandlePlacement(points: movePoints, viewport: viewport),
               let distance = move.controlFrame(at: CGPoint(x: 258, y: 200), size: CGSize(width: 90, height: 44),
                                                bounds: viewport, obstacles: panels),
-              let copy = move.controlFrame(at: move.center, size: CGSize(width: 100, height: 44),
-                                           bounds: viewport, obstacles: panels + [distance]) else {
+              let copy = move.copyFrame(size: CGSize(width: 100, height: 44), bounds: viewport, obstacles: panels + [distance]) else {
             throw NSError(domain: "WorkspaceChecks", code: 1, userInfo: [NSLocalizedDescriptionKey: "Move controls cannot be reached beside open panels"])
         }
         for frame in [distance, copy] {
@@ -657,6 +656,21 @@ struct WorkspaceChecks {
                         "Move control covers a grip or panel")
         }
         try require(!distance.intersects(copy), "Create copy overlaps the active distance")
+        let clear = CGRect(x: 0, y: 0, width: 600, height: 600), copySize = CGSize(width: 100, height: 44)
+        var fixedCopy: CGRect?
+        for step in 0..<24 {
+            var points = ["center": [300.0, 300.0]]
+            for (i, key) in ["x", "y", "z"].enumerated() {
+                let angle = Double(step + i * 8) * .pi / 12
+                points[key] = [300 + 58 * cos(angle), 300 + 58 * sin(angle)]
+            }
+            let placement = MoveHandlePlacement(points: points, viewport: clear)
+            guard let below = placement?.copyFrame(size: copySize, bounds: clear, obstacles: []) else {
+                throw NSError(domain: "WorkspaceChecks", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing Copy during orbit"])
+            }
+            try require(below.midX == 300 && below.minY > 358 && (fixedCopy == nil || fixedCopy == below), "Copy moved around the pivot during orbit")
+            fixedCopy = below
+        }
         guard let angle = move.controlFrame(at: CGPoint(x: 165, y: 269), size: CGSize(width: 90, height: 44),
                                             bounds: viewport, obstacles: panels + [copy]) else {
             throw NSError(domain: "WorkspaceChecks", code: 1, userInfo: [NSLocalizedDescriptionKey: "Rotation angle control is unreachable"])

@@ -510,6 +510,15 @@ struct MoveHandlePlacement {
         }
         return closest
     }
+
+    func copyFrame(size: CGSize, bounds: CGRect, obstacles: [CGRect]) -> CGRect? {
+        // Reserve a fixed space below the complete gizmo so orbiting cannot
+        // send the Copy toggle from one side of the body to the other.
+        let below = CGRect(x: min(max(center.x - size.width / 2, bounds.minX), bounds.maxX - size.width),
+                           y: center.y + 80, width: size.width, height: size.height)
+        if bounds.contains(below), !(grips + obstacles).contains(where: { below.intersects($0) }) { return below }
+        return controlFrame(at: center, size: size, bounds: bounds, obstacles: obstacles)
+    }
 }
 
 enum ModelValuePlacement {

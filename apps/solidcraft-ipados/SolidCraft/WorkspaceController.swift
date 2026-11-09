@@ -2719,7 +2719,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         }
         let fitting = moveCopyButton.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         let size = CGSize(width: min(220, max(WorkspaceStyle.touch, fitting.width)), height: max(WorkspaceStyle.touch, fitting.height))
-        let frame = move.controlFrame(at: move.center, size: size, bounds: bounds, obstacles: obstacles)
+        let frame = move.copyFrame(size: size, bounds: bounds, obstacles: obstacles)
         if let frame {
             moveCopyButton.frame = frame
             if moveCopyButton.isSelected != copy { moveCopyButton.active(copy) }
@@ -5036,6 +5036,7 @@ private extension FoundationController {
             if let orbitMeasurements {
                 report["orbit_max_grip_error_points"] = orbitMeasurements.rotationProjectionError
                 report["orbit_max_axis_radius_change_points"] = orbitMeasurements.axisRadiusChange
+                report["underside_min_axis_spacing_points"] = orbitMeasurements.undersideMinTipSpacing
             }
             do { try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys, .prettyPrinted])
                 .write(to: directory.appendingPathComponent("body-move-check.json"), options: .atomic) }
