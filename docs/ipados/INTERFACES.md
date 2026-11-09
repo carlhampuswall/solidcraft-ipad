@@ -447,16 +447,21 @@ Project file-service JSON requests extend ABI 3 without changing C signatures:
   after an unresolved-reference failure and creates a separate repair project.
   It preserves the source and working recovery file; no reference is silently
   recaptured. See [RECOVERY.md](RECOVERY.md).
-- `{kind:"save_document", path}` calls `file.save` without viewport publication,
+- `{kind:"save_document", path?}` calls `file.save` without viewport publication,
   so autosave persists the committed document without cancelling numeric/Pencil
-  work or publishing its provisional geometry.
+  work or publishing its provisional geometry. An explicit path always writes.
+  During suspension, the host omits the path and sets `only_if_dirty:true`.
+  The queued save then uses the engine's current project after pending file
+  operations finish. For a clean document it returns `{skipped:true}`.
 - `{kind:"project_reference", command, params}` accepts only `component.links`,
   `component.update_links` and `component.relink`. Link inspection is read-only
   and never starts a viewport update or clears contacts/editors. A mutating
   refresh rechecks idle state under the viewport lock before starting an update;
   gestures, numeric/model drafts, sketch tools and plane picking defer it. The
-  workspace's `reference_refresh_ready` flag supplies the same idle hint to the
-  native poller. All link semantics still run through the engine commands.
+  native poller uses `{kind:"project_reference_status"}` to read `{ready:bool}`.
+  Eligibility requires linked designs, an idle viewport, no active sketch and
+  no pending Redo. The workspace response retains its viewport idle hint
+  `reference_refresh_ready`. All link semantics run through the engine commands.
 
 The Files picker returns a URL whose security scope remains active during an
 `NSFileCoordinator` read on the engine queue. New-project imports make a bounded

@@ -145,6 +145,14 @@ impl SessionAdapter {
         Self { session: Session::new(Document::new("SolidCraft")), geometry_revision: 1, workspace_cache: None }
     }
 
+    pub fn project_reference_refresh_ready(&self) -> bool {
+        !self.session.doc.links.is_empty() && self.session.active_sketch.is_none() && self.session.redo.is_empty()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.session.is_dirty()
+    }
+
     pub fn execute(&mut self, id: &str, params: Value) -> Result<CommandReply, AdapterError> {
         let before = (self.session.document_id.clone(), self.session.revision);
         let doc = self.session.doc.clone();

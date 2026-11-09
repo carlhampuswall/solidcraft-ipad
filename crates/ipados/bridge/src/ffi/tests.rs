@@ -121,9 +121,29 @@ fn project_reference_checks_preserve_contacts_plane_choosing_and_update_generati
     let _serial = isolated_registry();
     let id = sc_session_create();
     assert_eq!(request(id, r#"{"kind":"fixture"}"#), 0);
+    let ready = || {
+        assert_eq!(request(id, r#"{"kind":"project_reference_status"}"#), 0, "{}", response(id));
+        response(id)["result"]["ready"].as_bool().unwrap()
+    };
+    assert!(!ready(), "a design with no references needs no polling");
+    let directory = std::env::temp_dir().join(format!("solidcraft-linked-status-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("Part.sc");
+    let mut part = SessionAdapter::new();
+    part.proof().unwrap();
+    part.execute("file.save_as", json!({"path":source})).unwrap();
+    engine_command(id, "component.insert_design", json!({"path":source}));
+    assert!(ready(), "an idle linked design can refresh");
+    engine_command(id, "sketch.create", json!({"plane":"XY"}));
+    assert!(!ready(), "an active sketch defers refresh");
+    engine_command(id, "edit.undo", json!({}));
+    assert!(!ready(), "refresh must preserve redo");
+    engine_command(id, "solid.box", json!({"length":2,"width":2,"height":2,"operation":"new"}));
+    assert!(ready());
     let entry = lookup(id).unwrap();
     view_request(id, json!({"kind":"viewport","metrics":{"width_points":800,"height_points":600,"scale":2}}));
     view_request(id, json!({"kind":"command","command":"view.choose_sketch_plane","params":{}}));
+    assert!(!ready(), "choosing a plane defers refresh");
     let generation = entry.generation.load(Ordering::Acquire);
     let before = entry.viewport.lock().unwrap().diagnostic();
     assert_eq!(request(id, r#"{"kind":"project_reference","command":"component.links","params":{}}"#), 0);
@@ -141,6 +161,7 @@ fn project_reference_checks_preserve_contacts_plane_choosing_and_update_generati
     );
     let before = entry.viewport.lock().unwrap().diagnostic();
     assert_eq!(before["input"]["contacts"], 1);
+    assert!(!ready());
     assert_eq!(request(id, r#"{"kind":"workspace"}"#), 0);
     assert_eq!(response(id)["result"]["reference_refresh_ready"], false);
     assert_eq!(request(id, r#"{"kind":"project_reference","command":"component.links","params":{}}"#), 0);
@@ -150,6 +171,7 @@ fn project_reference_checks_preserve_contacts_plane_choosing_and_update_generati
     assert_eq!(request(id, r#"{"kind":"project_reference","command":"solid.box","params":{}}"#), -1);
     assert_eq!(response(id)["error"]["code"], "bad_params");
     assert_eq!(sc_session_destroy(id), 0);
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
@@ -196,6 +218,14 @@ fn project_save_preserves_numeric_preview_and_replacement_publishes_only_complet
     );
     assert_eq!(request(id, &json!({"kind":"document","name":"Blank","destination":blank}).to_string()), 0, "{}", response(id));
     assert_eq!(entry.adapter.lock().unwrap().snapshot().unwrap().body_count, 0);
+    let save_current = r#"{"kind":"save_document","only_if_dirty":true}"#;
+    assert_eq!(request(id, save_current), 0);
+    assert_eq!(response(id)["result"]["skipped"], true);
+    engine_command(id, "solid.box", json!({"length":2,"width":2,"height":2}));
+    assert_eq!(request(id, save_current), 0);
+    assert_eq!(response(id)["result"]["value"]["path"], json!(blank));
+    assert_eq!(request(id, save_current), 0);
+    assert_eq!(response(id)["result"]["skipped"], true);
     assert_eq!(request(id, &json!({"kind":"document","name":"Fixture","source":saved,"destination":saved}).to_string()), 0);
     assert_eq!(entry.adapter.lock().unwrap().snapshot().unwrap().body_count, 2);
     assert!(

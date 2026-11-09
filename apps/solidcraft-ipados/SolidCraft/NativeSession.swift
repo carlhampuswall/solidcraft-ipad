@@ -18,7 +18,6 @@ struct WorkspaceState: Decodable {
     let geometry_revision: UInt64
     let can_undo: Bool
     let can_redo: Bool
-    let reference_refresh_ready: Bool?
     let dirty: Bool?
     let rows: [WorkspaceRow]
     let tools: [WorkspaceTool]
@@ -407,8 +406,7 @@ final class NativeSession {
 
     /// Main-thread request coalescing bounds presentation reads. Rust derives the
     /// tree only when document geometry changes; ordinary navigation never requests it.
-    private var workspacePending = false
-    private var workspaceAgain = false
+    private var workspaceRead = PresentationRead.idle
     private var numericGeneration: UInt64 = 0 // main; invalidate old editor callbacks on begin/cancel/suspend
     private var modellingGeneration: UInt64 = 0
     private var lastWorkspaceDocument: String?
@@ -417,33 +415,24 @@ final class NativeSession {
     private var lastWorkspaceTool: String?
 
     func refreshWorkspace() {
-        guard alive, let ticket = lifecycle.ticket else { return }
-        if workspacePending { workspaceAgain = true; return }
-        workspacePending = true
+        guard alive, let ticket = lifecycle.ticket, workspaceRead.begin() else { return }
         let expected = numericGeneration
         engine.async { [weak self, state, lifecycle] in
-            guard lifecycle.accepts(ticket) else {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.alive else { return }
-                    self.workspacePending = false
-                    if self.workspaceAgain { self.workspaceAgain = false; self.refreshWorkspace() }
-                }
-                return
-            }
-            let result = Result { () throws -> WorkspaceState in
+            let result = Result { () throws -> WorkspaceState? in
+                guard lifecycle.accepts(ticket) else { return nil }
                 let data = try state.request(Data("{\"kind\":\"workspace\"}".utf8), lane: .engine)
                 return try JSONDecoder().decode(WorkspaceEnvelope.self, from: data).result
             }.mapError(BridgeState.error)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.alive else { return }
-                self.workspacePending = false
+                defer { if self.workspaceRead.finish() { self.refreshWorkspace() } }
                 if lifecycle.accepts(ticket), self.numericGeneration == expected {
                     switch result {
-                    case .success(let workspace): self.onWorkspace?(workspace); self.scheduleAutosave(workspace)
+                    case .success(let workspace?): self.onWorkspace?(workspace); self.scheduleAutosave(workspace)
+                    case .success(nil): break
                     case .failure(let failure): self.onFailure?(failure)
                     }
                 }
-                if self.workspaceAgain { self.workspaceAgain = false; self.refreshWorkspace() }
             }
         }
     }
@@ -501,8 +490,12 @@ final class NativeSession {
         engine.async { [weak self, state, lifecycle] in
             let result = Result { () throws -> ProjectReferenceUpdate in
                 guard lifecycle.accepts(ticket) else { return ProjectReferenceUpdate() }
-                let workspace = try JSONDecoder().decode(WorkspaceEnvelope.self, from: state.request(Data("{\"kind\":\"workspace\"}".utf8), lane: .engine)).result
-                guard workspace.reference_refresh_ready == true, workspace.sketch == nil, workspace.active_tool == "select", !workspace.can_redo else { return ProjectReferenceUpdate() }
+                struct Status: Decodable {
+                    struct Eligibility: Decodable { let ready: Bool }
+                    let result: Eligibility
+                }
+                let reply = try state.request(Data("{\"kind\":\"project_reference_status\"}".utf8), lane: .engine)
+                guard try JSONDecoder().decode(Status.self, from: reply).result.ready else { return ProjectReferenceUpdate() }
                 let library = try libraryOverride ?? ProjectLibrary.applicationLibrary()
                 return try library.refreshProjectReferences { try Self.fileCommand(state, $0, params: $1) }
             }.mapError(BridgeState.error)
@@ -711,39 +704,25 @@ final class NativeSession {
             guard ["solidcraft", "step", "stl", "obj", "3mf"].contains(format) else { throw ProjectLibrary.failure("unsupported_export") }
             try Self.saveProject(state, current)
             guard let current else { throw ProjectLibrary.failure("invalid_project") }
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("SolidCraft-Export-" + UUID().uuidString, isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let output = directory.appendingPathComponent(current.name).appendingPathExtension(format)
-            // Keep a frozen container next to the project so native relative
-            // component links retain their base directory. The export worker
-            // owns a disposable engine, never the live document or viewport.
-            let frozen = current.file.deletingLastPathComponent().appendingPathComponent(".Export-" + UUID().uuidString + ".solidcraft")
-            do {
-                try FileManager.default.copyItem(at: current.file, to: format == "solidcraft" ? output : frozen)
-                return (output, format == "solidcraft" ? nil : frozen)
-            } catch { try? FileManager.default.removeItem(at: directory); throw error }
+            return try ProjectExportFiles(project: current, format: format)
         }) { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let error): completion(.failure(error))
             case .success(let files):
-                guard let frozen = files.1 else { completion(.success(files.0)); return }
+                guard let frozen = files.snapshot else { completion(.success(files.deliver())); return }
                 let activity = UUID(); self.commandActivities.insert(activity); self.publishActivityStatus()
                 self.fileExport.async { [weak self] in
-                    let exported = Result { () throws -> URL in
+                    let exported = Result {
                         let copy = BridgeState()
-                        defer { copy.close(); try? FileManager.default.removeItem(at: frozen) }
+                        defer { copy.close() }
                         _ = try Self.fileCommand(copy, "doc.open", params: ["path": frozen.path, "read_only": true])
-                        _ = try Self.fileCommand(copy, "file.export", params: ["path": files.0.path, "format": format])
-                        return files.0
+                        _ = try Self.fileCommand(copy, "file.export", params: ["path": files.output.path, "format": format])
                     }.mapError(BridgeState.error)
-                    if case .failure = exported { try? FileManager.default.removeItem(at: files.0.deletingLastPathComponent()) }
                     DispatchQueue.main.async { [weak self] in
-                        guard let self, self.alive else {
-                            try? FileManager.default.removeItem(at: files.0.deletingLastPathComponent()); return
-                        }
+                        guard let self, self.alive else { return }
                         self.commandActivities.remove(activity); self.publishActivityStatus()
-                        completion(exported)
+                        completion(exported.map { files.deliver() })
                     }
                 }
             }
@@ -1037,7 +1016,7 @@ final class NativeSession {
                     "width_points": Double(width) / scale, "height_points": Double(height) / scale, "scale": scale
                 ]])
                 _ = try state.request(data, lane: .viewport)
-                _ = try lifecycle.rendering(ticket: ticket, state: state) {
+                _ = try lifecycle.rendering(ticket: ticket) {
                     try state.present(layer: layer, width: width, height: height)
                 }
                 DispatchQueue.main.async { [weak self] in self?.redraw() }
@@ -1212,9 +1191,11 @@ final class NativeSession {
     func suspend() {
         referenceTimer?.cancel(); referenceTimer = nil
         autosave?.cancel(); autosave = nil
-        if let project = currentProject, !projectBusy {
+        if currentProject != nil || projectBusy {
+            // A queued import may still change the document and a project switch
+            // may change its path. Resolve both on the engine queue after that work.
             engine.async { [weak self, state] in
-                do { try Self.saveProject(state, project) }
+                do { _ = try state.request(Data("{\"kind\":\"save_document\",\"only_if_dirty\":true}".utf8), lane: .engine) }
                 catch {
                     let failure = BridgeState.error(error)
                     DispatchQueue.main.async { [weak self] in if self?.alive == true { self?.onFailure?(failure) } }
@@ -1224,7 +1205,6 @@ final class NativeSession {
         input.clear()
         numericGeneration &+= 1
         modellingGeneration &+= 1
-        workspaceAgain = false
         lastWorkspaceDocument = nil
         lastWorkspaceRevision = nil
         lastWorkspaceSelection = nil
@@ -1254,19 +1234,19 @@ final class NativeSession {
         }
     }
 
-    private var redrawAgain = false
-    private var redrawPending = false // main only; coalesce bursty touch callbacks
+    private var frameRead = PresentationRead.idle
     private func redraw(retries: Int = 2) {
-        guard alive, let ticket = lifecycle.ticket else { return }
-        if redrawPending { redrawAgain = true; return }
-        redrawPending = true
+        guard alive, let ticket = lifecycle.ticket, frameRead.begin() else { return }
         display.async { [weak self, state, lifecycle] in
-            do {
-                let frame = try lifecycle.rendering(ticket: ticket, state: state) { try state.redraw() }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.alive else { return }
-                    self.redrawPending = false
-                    guard self.lifecycle.accepts(ticket), let frame, let frame else { return }
+            let result = Result { try lifecycle.rendering(ticket: ticket) { try state.redraw() } ?? nil }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.alive else { return }
+                defer { if self.frameRead.finish() { self.redraw() } }
+                guard lifecycle.accepts(ticket) else { return }
+                let retryDelay: Double
+                switch result {
+                case .success(nil): return
+                case .success(let frame?):
                     if let viewport = frame.viewport {
                         self.observeWorkspaceContext(viewport)
                     }
@@ -1291,19 +1271,17 @@ final class NativeSession {
                         check.completion(.success(viewport.selection))
                     }
                     #endif
-                    if self.redrawAgain { self.redrawAgain = false; self.redraw() }
-                    if frame.presented != true, retries > 0 {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in self?.redraw(retries: retries - 1) }
-                    }
-                }
-            } catch {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.alive else { return }
-                    self.redrawPending = false
+                    guard frame.presented != true else { return }
+                    retryDelay = 0.08
+                case .failure(let error):
                     self.onFailure?(BridgeState.error(error))
-                    // Bounded resource recreation; the CAD handle and immutable scene survive.
-                    if retries > 0, self.lifecycle.accepts(ticket) {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.redraw(retries: retries - 1) }
+                    retryDelay = 0.2
+                }
+                // A new request already has its own retry budget. Otherwise retry
+                // this frame only while it still belongs to the active scene.
+                if retries > 0, self.frameRead != .requestedAgain {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + retryDelay) { [weak self] in
+                        if lifecycle.accepts(ticket) { self?.redraw(retries: retries - 1) }
                     }
                 }
             }
@@ -1909,6 +1887,7 @@ final class NativeSession {
     }
 
     deinit {
+        guard alive else { return } // stop() already scheduled destruction on both queues.
         do { try lifecycle.suspend { try state.suspend() } }
         catch { NSLog("%@", BridgeState.error(error).description) }
         engine.async { [state, lifecycle, display] in display.async { lifecycle.exclusive { state.close() } } }
@@ -1919,7 +1898,6 @@ private final class LifecycleGate {
     private let lock = NSLock()
     private var active = false
     private var generation: UInt64 = 0
-    private var hasRenderer = false
     var ticket: UInt64? { lock.lock(); defer { lock.unlock() }; return active ? generation : nil }
 
     func activate() { lock.lock(); active = true; generation &+= 1; lock.unlock() }
@@ -1928,12 +1906,12 @@ private final class LifecycleGate {
         active = false; generation &+= 1
         try operation()
     }
-    func rendering<T>(ticket: UInt64, state: BridgeState, _ operation: () throws -> T) rethrows -> T? {
-        lock.lock(); defer { hasRenderer = state.hasSurface; lock.unlock() }
+    func rendering<T>(ticket: UInt64, _ operation: () throws -> T) rethrows -> T? {
+        lock.lock(); defer { lock.unlock() }
         guard active, ticket == generation else { return nil }
         return try operation()
     }
-    func exclusive(_ operation: () -> Void) { lock.lock(); defer { lock.unlock() }; operation(); hasRenderer = false }
+    func exclusive(_ operation: () -> Void) { lock.lock(); defer { lock.unlock() }; operation() }
     func accepts(_ ticket: UInt64) -> Bool { lock.lock(); defer { lock.unlock() }; return active && ticket == generation }
 }
 
@@ -1945,7 +1923,6 @@ private final class BridgeState {
     private var height: UInt32 = 0
     private var closed = false
     private var attached = false
-    var hasSurface: Bool { layer != nil }
 
     func present(layer: CAMetalLayer, width: UInt32, height: UInt32) throws {
         if !attached || self.layer !== layer {

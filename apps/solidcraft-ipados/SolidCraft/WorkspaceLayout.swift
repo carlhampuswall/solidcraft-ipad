@@ -126,6 +126,25 @@ enum EdgeLengthReadout {
     }
 }
 
+/// Coalesce main-thread presentation requests while one read is in flight.
+enum PresentationRead {
+    case idle, reading, requestedAgain
+
+    mutating func begin() -> Bool {
+        guard self == .idle else { self = .requestedAgain; return false }
+        self = .reading
+        return true
+    }
+
+    /// Complete even a failed or stale read so requests from a new scene
+    /// activation can run with their own ticket.
+    mutating func finish() -> Bool {
+        let again = self == .requestedAgain
+        self = .idle
+        return again
+    }
+}
+
 /// Main-thread draft work is replaceable until it reaches the serial CAD lane.
 /// The generation also rejects a cancelled item already handed to the run loop.
 final class DraftPreviewDebouncer {

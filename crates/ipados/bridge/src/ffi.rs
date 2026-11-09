@@ -100,6 +100,7 @@ enum Request {
         command: String,
         params: Value,
     },
+    ProjectReferenceStatus,
     ProjectReference {
         command: String,
         params: Value,
@@ -112,7 +113,9 @@ enum Request {
         repair: bool,
     },
     SaveDocument {
-        path: String,
+        path: Option<String>,
+        #[serde(default)]
+        only_if_dirty: bool,
     },
     Snapshot,
     Input {
@@ -506,6 +509,11 @@ impl Entry {
 
     fn evaluate(&self, request: Request) -> Result<Value, AdapterError> {
         let (request, reference_refresh) = match request {
+            Request::ProjectReferenceStatus => {
+                let adapter = self.adapter.lock().map_err(|_| error("lock", "engine lock poisoned"))?;
+                let viewport = self.viewport.lock().map_err(|_| error("lock", "viewport lock poisoned"))?;
+                return Ok(json!({"ready":adapter.project_reference_refresh_ready() && viewport.project_reference_refresh_ready()}));
+            }
             Request::ProjectReference { command, params } => {
                 if command == "component.links" {
                     // Poll the existing read-only engine command without a
@@ -521,13 +529,15 @@ impl Entry {
             }
             request => (request, false),
         };
-        if let Request::SaveDocument { path } = request {
+        if let Request::SaveDocument { path, only_if_dirty } = request {
             // Persist only the authoritative document. Autosave must not cancel
             // a Pencil contact, numeric draft or provisional modelling scene.
             let mut adapter = self.adapter.lock().map_err(|_| error("lock", "engine lock poisoned"))?;
-            return adapter
-                .execute("file.save", json!({"path":path}))
-                .and_then(|reply| serde_json::to_value(reply).map_err(|e| error("response", e.to_string())));
+            if only_if_dirty && path.is_none() && !adapter.is_dirty() {
+                return Ok(json!({"skipped":true}));
+            }
+            let params = path.map_or_else(|| json!({}), |path| json!({"path":path}));
+            return adapter.execute("file.save", params).and_then(|reply| serde_json::to_value(reply).map_err(|e| error("response", e.to_string())));
         }
         if matches!(&request, Request::Workspace) {
             return self.workspace();

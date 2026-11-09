@@ -46,8 +46,12 @@ int32_t sc_surface_response_copy(uint64_t session, uint8_t *output, size_t capac
  * without a model cache and permits reference warnings in the initial scene for
  * review. Evaluation errors and stale results still fail. Subsequent modelling
  * checks remain strict; no reference is silently recaptured.
- * {kind:"save_document",path}: save committed state without replacing the
- * viewport snapshot or cancelling provisional tools/numeric edits.
+ * {kind:"save_document",path?}: save committed state without replacing the
+ * viewport snapshot or cancelling provisional edits. Omit path to use the
+ * current engine document's file. For this form only_if_dirty:true skips a
+ * clean document and returns {skipped:true}. An explicit path always writes.
+ * {kind:"project_reference_status"}: {ready:bool} says whether an idle
+ * document with linked designs can refresh without disturbing edits or redo.
  */
 
 /* Step 5 adds engine-lane JSON requests (no C ABI signature changes):

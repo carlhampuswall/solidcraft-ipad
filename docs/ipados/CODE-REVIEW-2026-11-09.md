@@ -14,9 +14,9 @@ Keep subsequent work on the shared `develop` checkout.
 | Review area | Status |
 | --- | --- |
 | Development tooling, build integration and assets | Reviewed. Task protocol, CI grading, resources, assets and catalogue lists checked. |
-| Project library, references and browser | Pending |
-| Native workspace, input, session lifecycle and presentation | Pending |
-| Rust session, bridge, renderer and native ABI | Assembly and sketch projection checked. Host/FFI batch and full adapter grading pending. |
+| Project library, references and browser | Reviewed. Reference polling, legacy links and export cleanup verified. |
+| Native workspace, input, session lifecycle and presentation | Production host checked. Diagnostic isolation and physical STEP-sharing verification pending. |
+| Rust session, bridge, renderer and native ABI | Reviewed. Adapter tests graded, Clippy, wasm, native linking and project-insertion render proof checked. |
 | Fork edits to shared crates and dependency integration | Reviewed. Embedded import contract and multi-plane Extrude fixed. |
 
 Compare the tag to the integrated upstream parent. For vendored solidcore,
@@ -79,3 +79,21 @@ Project now passes the requested construction flag to the engine's single
 trimmed undo history by hand. A regression reproduced the wrong curve type
 when the engine default conflicted with the native form. All seven projection
 tests passed, along with formatting and both adapter packages' all-target Clippy.
+
+### Native project lifecycle
+
+Foreground requests queued during a stale frame now get a fresh read. A
+suspension save runs behind pending project operations, checks dirtiness and
+uses the authoritative document's current path. Temporary export files have
+one owner through conversion and transfer to the share sheet or Files picker.
+
+Polling reads a small eligibility response and skips projects without links.
+Managed references resolve by project directory. Readable links share one
+status scan, older links acquire their first digest, and native code honors
+the engine's access refusals before touching a path.
+
+The workspace harness passed, including 944 layout cases and regressions for
+file ownership, legacy links and redraw coalescing. The unsigned iPad build,
+wasm adapter check and dependency-boundary check passed. The Mac GPU proof
+inserted a linked project, updated its source, reopened the saved design and
+verified both bodies. Local captures are under `target/ipados-review/`.

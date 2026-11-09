@@ -10,6 +10,35 @@ struct ProjectRecord: Equatable {
     var recoveryFile: URL { URL(fileURLWithPath: file.path + ".recovery") }
 }
 
+/// Own the export inputs and output across the engine, worker and UI queues.
+/// Dropping an undelivered result also removes it when its scene has closed.
+final class ProjectExportFiles {
+    let output: URL
+    let snapshot: URL?
+    private var delivered = false
+
+    init(project: ProjectRecord, format: String) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("SolidCraft-Export-" + UUID().uuidString, isDirectory: true)
+        output = directory.appendingPathComponent(project.name).appendingPathExtension(format)
+        // Preserve the base directory for relative links in the disposable engine.
+        snapshot = format == "solidcraft" ? nil : project.file.deletingLastPathComponent()
+            .appendingPathComponent(".Export-" + UUID().uuidString + ".solidcraft")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        try FileManager.default.copyItem(at: project.file, to: snapshot ?? output)
+    }
+
+    func deliver() -> URL {
+        // The Files picker or share sheet now owns deletion of the output directory.
+        delivered = true
+        return output
+    }
+
+    deinit {
+        if let snapshot { try? FileManager.default.removeItem(at: snapshot) }
+        if !delivered { try? FileManager.default.removeItem(at: output.deletingLastPathComponent()) }
+    }
+}
+
 struct ProjectReferenceUpdate {
     var changed = false
     var failed = false
@@ -52,8 +81,10 @@ extension ProjectLibrary {
     }
 
     private func resolvedReference(_ source: URL) throws -> (url: URL, stale: Bool) {
-        if let id = managedReferenceID(source) {
-            guard let project = try projects().first(where: { $0.id == id }) else { throw Self.failure("reference_unavailable") }
+        if managedReferenceID(source) != nil {
+            guard let project = try project(in: source.standardizedFileURL.deletingLastPathComponent()) else {
+                throw Self.failure("reference_unavailable")
+            }
             return (project.file, false)
         }
         guard let bookmark = try referenceBookmarks().files[source.path] else { return (source, false) }
@@ -113,23 +144,39 @@ extension ProjectLibrary {
     /// Issue only existing engine commands. Unchanged sources create no undo
     /// entries; each changed link preserves its component/occurrence identity.
     func refreshProjectReferences(command: (String, [String: Any]) throws -> Data) throws -> ProjectReferenceUpdate {
-        struct Link: Decodable { let component: UInt64; let file: String }
-        let value = try Self.commandValue(command("component.links", [:]))
-        let data = try JSONSerialization.data(withJSONObject: value["links"] ?? [])
-        let links = try JSONDecoder().decode([Link].self, from: data)
-        guard links.count <= 1024 else { throw Self.failure("reference_unavailable") }
+        struct Link: Decodable {
+            let component: UInt64
+            let file: String
+            let found: Bool?
+            let changed: Bool?
+            let reason: String?
+        }
+        func listLinks() throws -> [Link] {
+            let value = try Self.commandValue(command("component.links", [:]))
+            let data = try JSONSerialization.data(withJSONObject: value["links"] ?? [])
+            let links = try JSONDecoder().decode([Link].self, from: data)
+            guard links.count <= 1024 else { throw Self.failure("reference_unavailable") }
+            return links
+        }
         var report = ProjectReferenceUpdate()
-        for link in links {
+        for link in try listLinks() {
+            if let reason = link.reason {
+                report.failed = true
+                report.warnings.append(reason)
+                continue
+            }
             do {
                 try withProjectReference(URL(fileURLWithPath: link.file)) { readable in
                     let reply: Data
                     if readable.standardizedFileURL != URL(fileURLWithPath: link.file).standardizedFileURL {
                         reply = try command("component.relink", ["component": link.component, "path": readable.path])
                     } else {
-                        // Recheck while the source's security scope and provider
-                        // coordination are held. The engine caches file digests.
-                        let current = try Self.commandValue(command("component.links", [:]))["links"] as? [[String: Any]] ?? []
-                        guard current.first(where: { ($0["component"] as? UInt64) == link.component })?["changed"] as? Bool == true else { return }
+                        // A Files provider may only become readable inside its scope.
+                        // Reuse the first scan for links the engine already reached.
+                        let current = link.found == true ? link : try listLinks().first { $0.component == link.component }
+                        guard let current, current.found == true else { throw Self.failure("reference_unavailable") }
+                        // For older designs, Update Links records the first digest.
+                        guard current.changed != false else { return }
                         reply = try command("component.update_links", ["component": link.component])
                     }
                     report.changed = true
@@ -560,17 +607,22 @@ struct ProjectLibrary {
 
     func projects() throws -> [ProjectRecord] {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]).compactMap { directory in
-            guard let id = UUID(uuidString: directory.lastPathComponent),
-                  try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]).isDirectory == true,
-                  try directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { return nil }
-            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
-                .filter { Self.nativeExtensions.contains($0.pathExtension.lowercased()) }
-            guard files.count == 1, let file = files.first else { return nil }
-            let values = try file.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey])
-            guard values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
-            return ProjectRecord(id: id, file: file.resolvingSymlinksInPath().standardizedFileURL, modified: values.contentModificationDate ?? .distantPast)
-        }.sorted { $0.modified == $1.modified ? $0.id.uuidString < $1.id.uuidString : $0.modified > $1.modified }
+        let directories = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
+        return try directories.compactMap(project(in:)).sorted {
+            $0.modified == $1.modified ? $0.id.uuidString < $1.id.uuidString : $0.modified > $1.modified
+        }
+    }
+
+    private func project(in directory: URL) throws -> ProjectRecord? {
+        guard let id = UUID(uuidString: directory.lastPathComponent) else { return nil }
+        let info = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard info.isDirectory == true, info.isSymbolicLink != true else { return nil }
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
+            .filter { Self.nativeExtensions.contains($0.pathExtension.lowercased()) }
+        guard files.count == 1, let file = files.first else { return nil }
+        let values = try file.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
+        return ProjectRecord(id: id, file: file.resolvingSymlinksInPath().standardizedFileURL, modified: values.contentModificationDate ?? .distantPast)
     }
 
     func reserve(name: String, folder: UUID? = nil) throws -> ProjectRecord {

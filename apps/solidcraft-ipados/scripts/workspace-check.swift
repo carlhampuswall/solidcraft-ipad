@@ -1201,6 +1201,12 @@ struct WorkspaceChecks {
         // text and selection; the policy never parses or normalises expressions.
         var queuedPreviews: [DispatchWorkItem] = []
         var previewValues: [Int] = []
+        var frameRead = PresentationRead.idle
+        try require(frameRead.begin(), "first frame must start immediately")
+        try require(!frameRead.begin() && !frameRead.begin(), "foreground requests must coalesce behind an old frame")
+        try require(frameRead.finish(), "completing an old frame must preserve the foreground request")
+        try require(frameRead.begin() && !frameRead.finish(), "one foreground frame must drain all pending requests")
+
         let debouncer = DraftPreviewDebouncer { queuedPreviews.append($0) }
         debouncer.schedule { previewValues.append(1) }
         debouncer.schedule { previewValues.append(2) }
@@ -1440,6 +1446,25 @@ struct WorkspaceChecks {
         try Data("first design".utf8).write(to: projectA.file)
         try Data("second design".utf8).write(to: projectB.file)
         try Data("last working design".utf8).write(to: projectA.recoveryFile)
+        for deliver in [false, true] {
+            let output: URL
+            let snapshot: URL
+            do {
+                let export = try ProjectExportFiles(project: projectA, format: "step")
+                guard let frozen = export.snapshot else { throw ProjectLibrary.failure("missing_export_snapshot") }
+                snapshot = frozen; output = export.output
+                try require(frozen.deletingLastPathComponent() == projectA.file.deletingLastPathComponent(),
+                            "export snapshot changed the base for linked components")
+                try Data("converted".utf8).write(to: output)
+                if deliver { _ = export.deliver() }
+            }
+            let directory = output.deletingLastPathComponent()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            try require(!FileManager.default.fileExists(atPath: snapshot.path), "finished or abandoned export leaked the project snapshot")
+            try require(FileManager.default.fileExists(atPath: directory.path) == deliver &&
+                        FileManager.default.fileExists(atPath: output.path) == deliver,
+                        "share lifetime did not match export handoff")
+        }
         let projectList = try library.projects()
         try require(Set(projectList.map(\.id)) == Set([projectA.id, projectB.id]) && projectList.allSatisfy { $0.name == "Bracket" }, "library loses project identity or display name")
         let renamed = try library.rename(projectA, to: "  Support 界  ")
@@ -1462,19 +1487,22 @@ struct WorkspaceChecks {
         let exactComponent: UInt64 = 9_007_199_254_740_993
         var linkedPath = referenceSource.file.path
         var cachedReference = referencedBytes
-        var updates = 0, relinks = 0
+        var updates = 0, relinks = 0, listings = 0
+        var hasDigest = true
         func referenceCommand(_ command: String, _ params: [String: Any]) throws -> Data {
             let value: [String: Any]
             switch command {
             case "component.links":
+                listings += 1
                 let current = try? Data(contentsOf: URL(fileURLWithPath: linkedPath))
-                value = ["links": [["component": exactComponent, "file": linkedPath, "changed": current.map { $0 != cachedReference } ?? false]]]
+                let changed: Any = hasDigest ? (current.map { $0 != cachedReference } as Any? ?? NSNull()) : NSNull()
+                value = ["links": [["component": exactComponent, "file": linkedPath, "found": current != nil, "changed": changed]]]
             case "component.relink", "component.update_links":
                 try require(params["component"] as? UInt64 == exactComponent, "reference update rounded its component identity")
                 if command == "component.relink" {
                     guard let path = params["path"] as? String else { throw ProjectLibrary.failure("reference_test_path") }
                     linkedPath = path; relinks += 1
-                } else { updates += 1 }
+                } else { updates += 1; hasDigest = true }
                 cachedReference = try Data(contentsOf: URL(fileURLWithPath: linkedPath))
                 value = ["warnings": []]
             default: throw ProjectLibrary.failure("unexpected_reference_command")
@@ -1485,6 +1513,7 @@ struct WorkspaceChecks {
         try require(referenceReport.changed && !referenceReport.failed && relinks == 1 && linkedPath == renamedReference.file.path, "renamed source was not rebound through the existing engine command")
         referenceReport = try referenceLibrary.refreshProjectReferences(command: referenceCommand)
         try require(!referenceReport.changed && updates == 0 && relinks == 1, "unchanged references must not create undoable updates")
+        try require(listings == 2, "polling a readable link listed every link again")
         try Data("source version two".utf8).write(to: renamedReference.file)
         referenceReport = try referenceLibrary.refreshProjectReferences(command: referenceCommand)
         try require(referenceReport.changed && updates == 1 && cachedReference == Data("source version two".utf8), "saved source changes did not refresh the reference")
@@ -1494,6 +1523,19 @@ struct WorkspaceChecks {
         try Data("source version three".utf8).write(to: renamedReference.file)
         referenceReport = try referenceLibrary.refreshProjectReferences(command: referenceCommand)
         try require(referenceReport.changed && !referenceReport.failed && updates == 2, "restored source did not resume reference updates")
+        hasDigest = false
+        referenceReport = try referenceLibrary.refreshProjectReferences(command: referenceCommand)
+        try require(referenceReport.changed && updates == 3, "a readable legacy link never acquired a digest")
+        referenceReport = try referenceLibrary.refreshProjectReferences(command: referenceCommand)
+        try require(!referenceReport.changed && updates == 3, "legacy link was updated again after acquiring a digest")
+        let refused = try referenceLibrary.refreshProjectReferences { command, _ in
+            try require(command == "component.links", "attempted an engine write on a refused reference")
+            let link: [String: Any] = ["component": exactComponent, "file": renamedReference.file.path,
+                                       "found": NSNull(), "reason": "refused by engine"]
+            return try JSONSerialization.data(withJSONObject: ["result": ["links": [link]]])
+        }
+        try require(refused.failed && !refused.changed && refused.warnings == ["refused by engine"],
+                    "native reference refresh ignored the engine's access decision")
         let externalReference = libraryRoot.appendingPathComponent("External source.sc")
         try Data("external project".utf8).write(to: externalReference)
         _ = try referenceLibrary.withProjectReference(externalReference, remember: true) { try Data(contentsOf: $0) }
