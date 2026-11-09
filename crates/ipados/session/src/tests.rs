@@ -9598,9 +9598,12 @@ fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
     for (standard, fov, yaw_offset, pitch_offset) in [
         (StandardView::Iso, 0., 0., 0.),
         (StandardView::Iso, 0.75, 0., 0.),
+        (StandardView::Iso, 0., std::f64::consts::PI, -2. * StandardView::Iso.angles().1),
         (StandardView::Front, 0., 0., 0.),
         (StandardView::Top, 0., 0., 0.),
         (StandardView::Front, 0., 0.002, -0.004),
+        (StandardView::Front, 0., std::f64::consts::FRAC_PI_4, 0.),
+        (StandardView::Front, 0.65, -std::f64::consts::FRAC_PI_4, 0.),
     ] {
         view.camera.set_view(standard);
         view.camera.yaw += yaw_offset;
@@ -9631,12 +9634,25 @@ fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
                     axis.dot(offset).abs() < 1e-7 && (offset.len() - radial.len()).abs() < 1e-7,
                     "{key} arrow must lie on its physical orbit, view={standard:?}"
                 );
+                if standard == StandardView::Iso {
+                    // In its axis plane, nonnegative world coordinates put the
+                    // entire arc between the two positive translation arrows.
+                    assert!(
+                        offset.x >= -1e-7 && offset.y >= -1e-7 && offset.z >= -1e-7,
+                        "{key} left the positive quadrant at {offset:?}, camera={:?}",
+                        view.camera.back()
+                    );
+                }
             }
             let (sin, cos) = 20_f64.to_radians().sin_cos();
             let rhs = point(&view, pivot + radial * cos + axis.cross(radial) * sin);
             assert!(separation(tip, rhs) < 1e-6, "{key} arrow points away from +20 degrees, view={standard:?}");
             assert!(arc.points.iter().any(|p| separation(point(&view, *p), tip) < 1e-6));
-            assert_eq!(handles.hit(start), Some(MoveGrip::Rotate(axis, key)), "{key} anchor, view={standard:?}");
+            assert_eq!(
+                handles.hit(start),
+                Some(MoveGrip::Rotate(axis, key)),
+                "{key} anchor, view={standard:?}, yaw={yaw_offset}, pitch={pitch_offset}, fov={fov}, handles={positions}"
+            );
             let head = scene
                 .lines
                 .iter()
@@ -9649,7 +9665,10 @@ fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
             let (sin, cos) = 20.1_f64.to_radians().sin_cos();
             let next = point(&view, pivot + radial * cos + axis.cross(radial) * sin);
             let heading = [tip[0] - (head.0[0] + head.1[0]) * 0.5, tip[1] - (head.0[1] + head.1[1]) * 0.5];
-            assert!(heading[0] * (next[0] - tip[0]) + heading[1] * (next[1] - tip[1]) > 0., "{key} arrowhead points backwards, view={standard:?}");
+            assert!(
+                heading[0] * (next[0] - tip[0]) + heading[1] * (next[1] - tip[1]) > 0.,
+                "{key} arrowhead points backwards, view={standard:?}, fov={fov}, yaw={yaw_offset}, pitch={pitch_offset}"
+            );
             let advance = handles.rotation_delta(key, start, rhs).unwrap();
             let reverse = handles.rotation_delta(key, rhs, start).unwrap();
             assert!((advance - 20.).abs() < 0.1 && (reverse + 20.).abs() < 0.1, "{key} view={standard:?}, forward={advance}, reverse={reverse}");

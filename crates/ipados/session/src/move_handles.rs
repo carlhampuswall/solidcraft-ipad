@@ -10,7 +10,6 @@ const AXES: [(Vec3, &str); 3] = [(Vec3::X, "translate_x"), (Vec3::Y, "translate_
 const ROTATIONS: [&str; 3] = ["rotate_x", "rotate_y", "rotate_z"];
 const LENGTH: f64 = 58.;
 const CENTER_RADIUS: f64 = 12.;
-const ARC_RADIUS: f64 = 94.;
 const ARC_HALF_ANGLE: f64 = std::f64::consts::PI / 9.;
 const ARC_PICK_RADIUS: f64 = 15.;
 const EDGE_ON_INCIDENCE: f64 = 0.18;
@@ -20,15 +19,24 @@ const EDGE_ON_INCIDENCE: f64 = 0.18;
 struct RotationArc {
     radial: Vec3,
     tangent: Vec3,
+    radius: f64,
+    start_angle: f64,
 }
 
 impl RotationArc {
     fn offset(&self, angle: f64) -> Vec3 {
-        (self.radial * angle.cos() + self.tangent * angle.sin()) * ARC_RADIUS
+        (self.radial * angle.cos() + self.tangent * angle.sin()) * self.radius
+    }
+
+    fn landmarks(&self) -> [Vec3; 3] {
+        [self.offset(self.start_angle), self.offset(0.), self.offset(ARC_HALF_ANGLE)]
     }
 
     fn points(&self) -> [Vec3; 13] {
-        std::array::from_fn(|i| self.offset((i as f64 / 4. - 2.) * ARC_HALF_ANGLE))
+        std::array::from_fn(|i| {
+            let angle = if i <= 8 { self.start_angle * (1. - i as f64 / 8.) } else { ARC_HALF_ANGLE * (i as f64 - 8.) / 4. };
+            self.offset(angle)
+        })
     }
 }
 
@@ -89,6 +97,7 @@ impl Viewport {
             return None;
         }
         let mut directions = [Vec3::ZERO; 3];
+        let mut displayed_axes = AXES.map(|(axis, _)| axis);
         for (i, (axis, _)) in AXES.into_iter().enumerate() {
             // End-on axes use a separate ring; dragging it upward increases depth.
             if axis.cross(back).len() < 0.1 {
@@ -100,6 +109,9 @@ impl Viewport {
             // In an edge-on view two positive axes can coincide. Show the
             // second arrow on the negative side of its axis so both are usable.
             let overlaps = directions[..i].iter().any(|previous| projected.dot(*previous) > 0.94);
+            if overlaps {
+                displayed_axes[i] = -axis;
+            }
             directions[i] = if overlaps { -projected } else { projected };
         }
         let mut handles = MoveHandles {
@@ -115,7 +127,7 @@ impl Viewport {
             arcs: [None; 3],
         };
         for i in 0..3 {
-            handles.arcs[i] = handles.choose_arc(i);
+            handles.arcs[i] = handles.choose_arc(i, displayed_axes);
         }
         Some(handles)
     }
@@ -142,33 +154,49 @@ impl MoveHandles {
         Some(self.right * (x - self.screen[0]) - self.up * (y - self.screen[1]))
     }
 
-    /// Choose a visible section of each circle. Score clearance to existing handles and
-    /// projected length so even an edge-on ring has a distinct, draggable segment.
-    fn choose_arc(&self, index: usize) -> Option<RotationArc> {
+    /// Keep the arc in the quadrant spanned by the other two displayed translation
+    /// arrows. In an edge-on view the orbit projects onto a shaft, so extend it
+    /// past the shaft tip to leave a separate touch target.
+    fn choose_arc(&self, index: usize, displayed_axes: [Vec3; 3]) -> Option<RotationArc> {
         let axis = AXES[index].0;
-        let u = AXES[(index + 1) % 3].0;
-        let v = axis.cross(u);
+        let u = displayed_axes[(index + 1) % 3];
+        let v = displayed_axes[(index + 2) % 3];
+        let winding = axis.dot(u.cross(v));
         let (_, ray) = self.camera.ray(self.screen[0], self.screen[1], self.size[0], self.size[1]);
+        let incidence = ray.dot(axis).abs();
+        let edge_on = incidence < EDGE_ON_INCIDENCE;
+        let start_angle = if edge_on { -ARC_HALF_ANGLE } else { -2. * ARC_HALF_ANGLE };
+        let neighboring_overlap = self.directions[(index + 1) % 3].dot(self.directions[(index + 2) % 3]).abs();
+        let radius = LENGTH * (1. + (1. + 1.5 * neighboring_overlap) * (1. - incidence / 0.35).clamp(0., 1.));
         let existing = self.arcs.map(|arc| {
             let arc = arc?;
-            let [a, b, c] = [-2., 0., 1.].map(|a| self.projected_offset(arc.offset(a * ARC_HALF_ANGLE)));
+            let [a, b, c] = arc.landmarks().map(|p| self.projected_offset(p));
             Some([a?, b?, c?])
         });
         let mut best = None;
         let mut best_score = f64::NEG_INFINITY;
-        for bearing in 0..16 {
-            let (s, c) = (f64::from(bearing) * std::f64::consts::TAU / 16.).sin_cos();
+        let first = if winding > 0. { -start_angle } else { ARC_HALF_ANGLE };
+        let slack = std::f64::consts::FRAC_PI_2 - (ARC_HALF_ANGLE - start_angle);
+        for fraction in [0.5, 0.25, 0.75, 0., 1.] {
+            let (s, c) = (first + slack * fraction).sin_cos();
             let radial = u * c + v * s;
-            let arc = RotationArc { radial, tangent: axis.cross(radial) };
-            let offsets = [-2., 0., 1.].map(|a| arc.offset(a * ARC_HALF_ANGLE));
-            // Edge-on, both halves project to the same line. Draw and pick the near half.
-            if ray.dot(axis).abs() < EDGE_ON_INCIDENCE && offsets.iter().any(|p| p.dot(ray) >= 0.) {
-                continue;
-            }
+            let arc = RotationArc { radial, tangent: axis.cross(radial), radius, start_angle };
+            let offsets = arc.landmarks();
             let [Some(tail), Some(mid), Some(tip)] = offsets.map(|p| self.projected_offset(p)) else { continue };
-            let mut clearance = f64::INFINITY;
-            for p in [tail, mid, tip] {
-                clearance = clearance.min(p.len() - CENTER_RADIUS);
+            if edge_on {
+                // An edge-on arc crossing the silhouette would double back on itself.
+                let sides = offsets.into_iter().zip([tail, mid, tip]).map(|(p, screen)| {
+                    let [x, y] = self.screen_point(screen);
+                    let (_, ray) = self.camera.ray(x, y, self.size[0], self.size[1]);
+                    p.dot(ray)
+                });
+                let margin = radius * 0.03;
+                if !sides.clone().all(|v| v > margin) && !sides.clone().all(|v| v < -margin) {
+                    continue;
+                }
+            }
+            let clearance = |p: Vec3| {
+                let mut clearance = p.len() - CENTER_RADIUS;
                 for direction in self.directions {
                     let end = self.tip_offset(direction);
                     let d = if direction == Vec3::ZERO { p.dist(end) } else { p.dist_to_segment(direction * 18., end) };
@@ -177,8 +205,10 @@ impl MoveHandles {
                 for &[a, b, c] in existing.iter().flatten() {
                     clearance = clearance.min(p.dist_to_segment(a, b)).min(p.dist_to_segment(b, c));
                 }
-            }
-            let score = clearance.min(40.) + mid.dist(tip).min(mid.dist(tail) * 0.5);
+                clearance
+            };
+            let at_grip = clearance(mid);
+            let score = at_grip.min(25.) + at_grip.min(clearance(tail)).min(clearance(tip)).min(25.) + mid.dist(tip).min(mid.dist(tail) * 0.5);
             if score > best_score + 1e-6 {
                 best = Some(arc);
                 best_score = score;
@@ -188,18 +218,18 @@ impl MoveHandles {
     }
 
     /// Map a contact back into the physical rotation plane. Viewed nearly edge-on,
-    /// intersect the visible side of the coaxial cylinder instead of dividing by
+    /// intersect the side of the coaxial cylinder carrying the arrow instead of dividing by
     /// a near-zero ray/plane incidence.
-    fn rotation_radius(&self, axis: Vec3, edge_on: bool, p: [f64; 2]) -> Option<Vec3> {
+    fn rotation_radius(&self, axis: Vec3, cylinder: Option<(f64, f64)>, p: [f64; 2]) -> Option<Vec3> {
         let (eye, ray) = self.camera.ray(p[0], p[1], self.size[0], self.size[1]);
         let origin = (eye - self.center) / self.world_per_point;
-        if edge_on {
+        if let Some((radius, side)) = cylinder {
             let perpendicular = |v: Vec3| v - axis * v.dot(axis);
             let dir = perpendicular(ray).normalized()?;
             let o = perpendicular(origin);
             let closest = o - dir * o.dot(dir);
-            let depth = (ARC_RADIUS * ARC_RADIUS - closest.dot(closest)).max(0.).sqrt();
-            (closest - dir * depth).normalized()
+            let depth = (radius * radius - closest.dot(closest)).max(0.).sqrt();
+            (closest + dir * (depth * side)).normalized()
         } else {
             let incidence = ray.dot(axis);
             if incidence.abs() < 1e-6 {
@@ -214,10 +244,17 @@ impl MoveHandles {
         let index = ROTATIONS.iter().position(|k| *k == key)?;
         let axis = AXES[index].0;
         let (_, ray) = self.camera.ray(self.screen[0], self.screen[1], self.size[0], self.size[1]);
-        let edge_on = ray.dot(axis).abs() < EDGE_ON_INCIDENCE;
-        let a = self.rotation_radius(axis, edge_on, from)?;
-        let b = self.rotation_radius(axis, edge_on, to)?;
-        if !edge_on && Vec3::ZERO.dist_to_segment(a, b) < CENTER_RADIUS {
+        let arc = self.arcs[index]?;
+        let cylinder = if ray.dot(axis).abs() < EDGE_ON_INCIDENCE {
+            let anchor = self.screen_point(self.projected_offset(arc.offset(0.))?);
+            let (_, anchor_ray) = self.camera.ray(anchor[0], anchor[1], self.size[0], self.size[1]);
+            Some((arc.radius, arc.radial.dot(anchor_ray).signum()))
+        } else {
+            None
+        };
+        let a = self.rotation_radius(axis, cylinder, from)?;
+        let b = self.rotation_radius(axis, cylinder, to)?;
+        if cylinder.is_none() && Vec3::ZERO.dist_to_segment(a, b) < CENTER_RADIUS {
             return None;
         }
         let angle = a.cross(b).dot(axis).atan2(a.dot(b)).to_degrees();
