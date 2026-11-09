@@ -1404,6 +1404,94 @@ final class NativeSession {
         }
     }
 
+    /// Orbit the disposable orthographic box with one finger. Recover each grip's initial
+    /// world location in its axis plane, then independently project it after every move.
+    func developmentMoveOrbit(boxSize: [Double], clearCanvasPoints: [CGPoint],
+                              completion: @escaping (Result<Double, BridgeError>) -> Void) {
+        let error = { (message: String) in BridgeError(code: "move_orbit_check", message: message) }
+        guard boxSize.count == 3, alive, let ticket = lifecycle.ticket else { completion(.failure(error("Missing orbit fixture"))); return }
+        display.async { [weak self, state, lifecycle] in
+            do {
+                func point(_ xy: [Double]?) throws -> CGPoint {
+                    guard let xy, xy.count == 2, xy.allSatisfy(\.isFinite) else { throw error("Missing projected point") }
+                    return CGPoint(x: xy[0], y: xy[1])
+                }
+                func project(_ world: [Double]) throws -> CGPoint {
+                    let query = try JSONSerialization.data(withJSONObject: ["kind": "command", "command": "view.project", "params": ["point": world]])
+                    return try point(JSONDecoder().decode(DevelopmentProjection.self, from: state.request(query, lane: .viewport)).result.points)
+                }
+                let snapshot = try state.request(Data("{\"kind\":\"snapshot\"}".utf8), lane: .viewport)
+                let initial = try JSONDecoder().decode(DevelopmentViewport.self, from: snapshot).result
+                guard let metrics = initial.metrics, initial.camera?.fov == 0, let initialYaw = initial.camera?.yaw,
+                      initial.model_token != nil else { throw error("Expected an orthographic Move draft") }
+                let center = boxSize.map { $0 / 2 }
+                let pivot = try project(center)
+                let basis = try (0..<3).map { i in
+                    var world = center; world[i] += 1
+                    return try project(world)
+                }
+                var anchors: [String: [Double]] = [:]
+                for (i, key) in ["rotate_x", "rotate_y", "rotate_z"].enumerated() {
+                    let u = (i + 1) % 3, v = (i + 2) % 3
+                    let plane = CGAffineTransform(a: basis[u].x - pivot.x, b: basis[u].y - pivot.y,
+                                                  c: basis[v].x - pivot.x, d: basis[v].y - pivot.y, tx: pivot.x, ty: pivot.y)
+                    guard abs(plane.a * plane.d - plane.b * plane.c) > 1e-6 else { throw error("Start isometric to resolve " + key) }
+                    let uv = try point(initial.move_handles?[key]).applying(plane.inverted())
+                    var world = center; world[u] += uv.x; world[v] += uv.y
+                    anchors[key] = world
+                }
+                var box = CGRect.null
+                for x in [0, boxSize[0]] {
+                    for y in [0, boxSize[1]] {
+                        for z in [0, boxSize[2]] {
+                            let corner = try project([x, y, z])
+                            box = box.union(CGRect(origin: corner, size: CGSize(width: 1, height: 1)))
+                        }
+                    }
+                }
+                guard let start = clearCanvasPoints.first(where: { !box.insetBy(dx: -8, dy: -8).contains($0) }) else {
+                    throw error("No clear canvas beside the projected fixture")
+                }
+                let dx: CGFloat = start.x < metrics.width_points / 2 ? 120 : -120
+                let dy: CGFloat = start.y < metrics.height_points / 2 ? 24 : -24
+                var report = initial
+                var maxError = 0.0
+                let time = ProcessInfo.processInfo.systemUptime
+                for step in 0...9 {
+                    let fraction = Double(min(step, 8)) / 8
+                    let x = start.x + dx * fraction, y = start.y + dy * fraction
+                    var sample = InputSample(source: .finger, phase: step == 0 ? .began : step == 9 ? .ended : .moved, id: 9420,
+                        x_points: x, y_points: y, x_pixels: x * metrics.scale, y_pixels: y * metrics.scale, scale: metrics.scale,
+                        timestamp: time + Double(step) / 60, pressure: nil, altitude: nil, geometry_revision: report.geometry_revision,
+                        consumed: false, shift: false, button: 0, scroll: 0)
+                    sample.viewport_epoch = report.viewport_epoch; sample.camera_epoch = report.camera_epoch
+                    sample.document_id = report.document_id; sample.display_preview = report.preview == true
+                    let reply = try state.request(Data("{\"kind\":\"input\",\"event\":".utf8) + JSONEncoder().encode(sample) + Data("}".utf8), lane: .viewport)
+                    report = try JSONDecoder().decode(DevelopmentViewport.self, from: reply).result
+                    guard report.geometry_revision == initial.geometry_revision, report.document_id == initial.document_id,
+                          report.selection == initial.selection, report.model_token == initial.model_token,
+                          report.model_handle_held != true, report.preview == initial.preview else { throw error("Orbit changed the Move draft") }
+                    for (key, world) in anchors {
+                        let expected = try project(world), actual = try point(report.move_handles?[key])
+                        let distance = hypot(actual.x - expected.x, actual.y - expected.y)
+                        guard distance < 0.5 else { throw error("\(key) jumped \(distance) points during orbit step \(step)") }
+                        maxError = max(maxError, distance)
+                    }
+                }
+                guard let yaw = report.camera?.yaw, abs(yaw - initialYaw) > 0.3 else { throw error("Finger drag did not orbit the camera") }
+                let final = report, deviation = maxError
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.alive, lifecycle.accepts(ticket) else { return }
+                    self.selectionCheckFrame = (final, { result in completion(result.map { _ in deviation }) })
+                    self.redraw()
+                }
+            } catch {
+                let failure = BridgeState.error(error)
+                DispatchQueue.main.async { completion(.failure(failure)) }
+            }
+        }
+    }
+
     /// Synthetic finger contacts in the production native bridge. Completion
     /// waits for the exact resulting frame; this is not physical touch input.
     func developmentTwist(_ angle: Double, enabled: Bool, completion: @escaping (Result<Double, BridgeError>) -> Void) {

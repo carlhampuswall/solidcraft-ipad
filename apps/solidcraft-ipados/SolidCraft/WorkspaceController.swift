@@ -5017,6 +5017,8 @@ private extension FoundationController {
         guard let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
         let run = ProcessInfo.processInfo.arguments.first { $0.hasPrefix("--body-move-run=") } ?? ""
         let original = "Move block"
+        let size: [Double] = [rotate ? 32 : 20, 20, 20]
+        var orbitProjectionError: Double?
         var captures: [String] = []
         var finished = false
         var translation = ""
@@ -5026,9 +5028,10 @@ private extension FoundationController {
         func finish(_ problem: String? = nil) {
             guard !finished else { return }
             finished = true
-            let report: [String: Any] = ["passed": problem == nil, "failure": problem ?? "", "stage": stage, "run_id": run,
+            var report: [String: Any] = ["passed": problem == nil, "failure": problem ?? "", "stage": stage, "run_id": run,
                 "candidate": Bundle.main.object(forInfoDictionaryKey: "SolidCraftCandidate") as? String ?? "",
                 "translation_x": translation, "dragged_angles_deg": draggedAngles, "screenshots": captures, "library_project_untouched": session.currentProject == nil]
+            if let orbitProjectionError { report["orbit_max_grip_error_points"] = orbitProjectionError }
             do { try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys, .prettyPrinted])
                 .write(to: directory.appendingPathComponent("body-move-check.json"), options: .atomic) }
             catch { NSLog("Body move report failed: %@", String(describing: error)) }
@@ -5133,6 +5136,31 @@ private extension FoundationController {
                 }) { dragAxis(form) }
             }
         }
+        func orbit(_ form: ModellingInspector, then next: @escaping () -> Void) {
+            guard rotate else { next(); return }
+            stage = "One-finger orbit"
+            guard let window = canvas.window else { finish("Viewport has no window"); return }
+            let initial = form.params
+            let candidates = [0.16, 0.24, 0.5, 0.8, 0.9].flatMap { x in
+                [0.76, 0.88, 0.2, 0.12].map { y in CGPoint(x: x * canvas.bounds.width, y: y * canvas.bounds.height) }
+            }.filter { window.hitTest(canvas.convert($0, to: window), with: nil) === canvas }
+            session.developmentMoveOrbit(boxSize: size, clearCanvasPoints: candidates) { result in
+                switch result {
+                case .failure(let error): finish(error.description)
+                case .success(let deviation):
+                    guard self.modellingInspector === form, form.params == initial, self.state?.selection.first?.name == original,
+                          self.state?.modelling?.timeline.count == 1 else { finish("Orbit edited the selected body"); return }
+                    orbitProjectionError = deviation
+                    capture("orbit")
+                    let orbited = self.canvas.cameraEpoch
+                    self.session.command("view.isometric") { result in
+                        if case .failure(let error) = result { finish(error.description); return }
+                        wait("Restored isometric", until: { self.canvas.cameraEpoch != orbited &&
+                            self.viewPresentation?.camera.standardView == "isometric" && hittable(self.moveCopyButton) }, then: next)
+                    }
+                }
+            }
+        }
         func secondClick() {
             session.developmentGesture(.bodyTap([10, 10, 20], count: 2), source: .indirect) { result in
                 if case .failure(let error) = result { finish(error.description); return }
@@ -5147,9 +5175,11 @@ private extension FoundationController {
                         finish("Copy control, body selection or canvas access incorrect"); return
                     }
                     capture("selected")
-                    toggle.sendActions(for: .touchUpInside)
-                    wait("Create copy preview", until: { toggle.isSelected && form.params["copy"] == .bool(true) &&
-                        form.handleEntryEnabled && self.canvas.displayingPreview && !self.session.toolActivityInFlight }) { dragCenter(form) }
+                    orbit(form) {
+                        toggle.sendActions(for: .touchUpInside)
+                        wait("Create copy preview", until: { toggle.isSelected && form.params["copy"] == .bool(true) &&
+                            form.handleEntryEnabled && self.canvas.displayingPreview && !self.session.toolActivityInFlight }) { dragCenter(form) }
+                    }
                 }
             }
         }
@@ -5162,9 +5192,9 @@ private extension FoundationController {
         guard session.currentProject == nil else { finish("Expected a disposable fixture"); return }
         canvas.bodyMoveTapEnabled = true; extrudeOnFaceSelection = true; compactInspector = true; compactToolControls = true
         let commands: [(String, [String: Any])] = [("file.new", [:]),
-            ("solid.box", ["length": rotate ? 32 : 20, "width": 20, "height": 20, "body_name": original]),
+            ("solid.box", ["length": size[0], "width": size[1], "height": size[2], "body_name": original]),
             ("select.filter", ["filter": "auto"]), ("view.tool_handles", ["enabled": true]),
-            ("view.isometric", [:]), ("view.fit", [:])]
+            ("view.perspective", ["enabled": false]), ("view.isometric", [:]), ("view.fit", [:])]
         func prepare(_ index: Int) {
             guard index < commands.count else {
                 wait("Fixture display", until: { self.canvas.geometryRevision == self.state?.geometry_revision && bodyNames() == [original] }) { exercise() }

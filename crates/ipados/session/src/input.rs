@@ -153,7 +153,7 @@ pub(crate) enum EditState {
 #[derive(Clone, Copy)]
 enum MoveDrag {
     Free(Vec3),
-    Rotate { grip: &'static str, previous: [f64; 2] },
+    Rotate { grip: &'static str, previous: [f64; 2], radius: Option<Vec3> },
 }
 
 struct Drag {
@@ -786,7 +786,7 @@ impl Viewport {
                         };
                         h.angular = true;
                         h.units = "deg".into();
-                        move_drag = Some(MoveDrag::Rotate { grip: key, previous: local });
+                        move_drag = Some(MoveDrag::Rotate { grip: key, previous: local, radius: None });
                     }
                 }
             } else {
@@ -908,8 +908,8 @@ impl Viewport {
             self.contacts.cancel_edit();
             return;
         };
-        let turn = if let Some(MoveDrag::Rotate { grip, previous }) = d.move_drag {
-            self.move_handles().and_then(|handles| handles.rotation_delta(grip, previous, local))
+        let turn = if let Some(MoveDrag::Rotate { grip, previous, radius }) = d.move_drag {
+            self.move_handles().and_then(|handles| handles.rotation_delta(grip, previous, local, radius))
         } else {
             None
         };
@@ -929,7 +929,10 @@ impl Viewport {
                                 *base = translation;
                             }
                         }
-                        Some(MoveDrag::Rotate { previous, .. }) => *previous = local,
+                        Some(MoveDrag::Rotate { previous, radius, .. }) => {
+                            *previous = local;
+                            *radius = None;
+                        }
                         None => {}
                     }
                 }
@@ -940,11 +943,12 @@ impl Viewport {
             if !moved {
                 return;
             }
-            let radius = if let Some(MoveDrag::Rotate { previous, .. }) = &mut d.move_drag {
+            let radius = if let Some(MoveDrag::Rotate { previous, radius, .. }) = &mut d.move_drag {
                 // Use consecutive actual samples around the displayed pivot. A trip
                 // through the center starts a new arc without adding a half-turn.
                 *previous = local;
-                let Some(delta) = turn else { return };
+                *radius = turn.map(|(_, r)| r);
+                let Some((delta, _)) = turn else { return };
                 d.anchor_radius + delta
             } else {
                 self.modelling.as_ref().and_then(|e| e.handle.as_ref()).map_or_else(

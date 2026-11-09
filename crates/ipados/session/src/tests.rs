@@ -9643,6 +9643,9 @@ fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
                     "{key} arrow must lie on its physical orbit, view={standard:?}"
                 );
                 if standard == StandardView::Iso {
+                    // At ordinary isometric zoom the rotation grips sit within the translation tips.
+                    let projected = point(&view, *p);
+                    assert!(separation(projected, point(&view, pivot)) <= 60., "{key} extends past the straight arrows");
                     // In its axis plane, nonnegative world coordinates put the
                     // entire arc between the two positive translation arrows.
                     assert!(
@@ -9656,11 +9659,16 @@ fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
             let rhs = point(&view, pivot + radial * cos + axis.cross(radial) * sin);
             assert!(separation(tip, rhs) < 1e-6, "{key} arrow points away from +20 degrees, view={standard:?}");
             assert!(arc.points.iter().any(|p| separation(point(&view, *p), tip) < 1e-6));
-            assert_eq!(
-                handles.hit(start),
-                Some(MoveGrip::Rotate(axis, key)),
-                "{key} anchor, view={standard:?}, yaw={yaw_offset}, pitch={pitch_offset}, fov={fov}, handles={positions}"
-            );
+            let grip = Some(MoveGrip::Rotate(axis, key));
+            if separation(start, point(&view, pivot)) <= 12. {
+                assert_eq!(handles.hit(start), Some(MoveGrip::Free));
+                assert!(
+                    arc.points.iter().any(|p| handles.hit(point(&view, *p)) == grip),
+                    "{key} has no pickable stroke outside the free-move grip, view={standard:?}"
+                );
+            } else {
+                assert_eq!(handles.hit(start), grip, "{key} anchor, view={standard:?}, yaw={yaw_offset}, pitch={pitch_offset}, fov={fov}");
+            }
             let head = scene
                 .lines
                 .iter()
@@ -9677,11 +9685,119 @@ fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
                 heading[0] * (next[0] - tip[0]) + heading[1] * (next[1] - tip[1]) > 0.,
                 "{key} arrowhead points backwards, view={standard:?}, fov={fov}, yaw={yaw_offset}, pitch={pitch_offset}"
             );
-            let advance = handles.rotation_delta(key, start, rhs).unwrap();
-            let reverse = handles.rotation_delta(key, rhs, start).unwrap();
+            let (advance, radius) = handles.rotation_delta(key, start, rhs, None).unwrap();
+            let (reverse, _) = handles.rotation_delta(key, rhs, start, Some(radius)).unwrap();
             assert!((advance - 20.).abs() < 0.1 && (reverse + 20.).abs() < 0.1, "{key} view={standard:?}, forward={advance}, reverse={reverse}");
         }
     }
+}
+
+#[test]
+fn body_rotation_arrows_stay_anchored_during_one_finger_orbit() {
+    use solidcraft_engine::view::Palette;
+    use solidcraft_render::Scene;
+
+    let (adapter, mut view) = proof();
+    let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
+    let edit = adapter.begin_model(755, Some("solid.move"), None, &[Sel::Body { name }]).unwrap();
+    let pivot = edit.handle.as_ref().unwrap().point();
+    view.begin_model(edit).unwrap();
+    for fov in [0., 0.65] {
+        view.camera.fov = fov;
+        view.camera.yaw = -0.65;
+        view.camera.pitch = 0.24;
+        view.camera.target = pivot + Vec3::new(4., -7., 3.);
+        view.changed();
+        let initial = view.camera;
+        let handles = view.move_handles().unwrap();
+        let positions = handles.positions();
+        let mut scene = Scene::default();
+        handles.draw(&mut scene, view.metrics.scale);
+        let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        let grips = ["rotate_x", "rotate_y", "rotate_z"].map(|key| {
+            let grip = |k: &str| serde_json::from_value::<[f64; 2]>(positions[k].clone()).unwrap();
+            let anchor = grip(key);
+            let tip = grip(&format!("{key}_positive"));
+            let arc = scene
+                .lines
+                .iter()
+                .find(|line| {
+                    line.color == Palette::DEFAULT.background.0
+                        && line.points.len() > 3
+                        && line.points.iter().any(|p| distance(point(&view, *p), anchor) < 1e-7)
+                })
+                .unwrap();
+            let world_at = |q| *arc.points.iter().find(|p| distance(point(&view, **p), q) < 1e-7).unwrap();
+            let head = scene
+                .lines
+                .iter()
+                .find(|line| line.color == arc.color && line.points.len() == 3 && distance(point(&view, line.points[1]), tip) < 1e-7)
+                .unwrap();
+            (key, world_at(anchor), world_at(tip), [arc.points.clone(), head.points.clone()])
+        });
+
+        // Cross both sides of several edge-on projections, including the XY plane.
+        // The one-finger pivot keeps the body's depth, and hence its grip scale, fixed.
+        let start = [65., 95.];
+        feed(&mut view, InputSource::Finger, InputPhase::Began, 91, start, 0.);
+        for step in 1..=120 {
+            let delta = f64::from(step);
+            let p = [start[0] + 4. * delta, start[1] - 0.5 * delta];
+            let reply = feed(&mut view, InputSource::Finger, InputPhase::Moved, 91, p, delta);
+            let positions = &reply["move_handles"];
+            let mut scene = Scene::default();
+            view.move_handles().unwrap().draw(&mut scene, view.metrics.scale);
+            for (key, anchor, tip, strokes) in &grips {
+                for (k, world) in [(key.to_string(), anchor), (format!("{key}_positive"), tip)] {
+                    let actual: [f64; 2] = serde_json::from_value(positions[k].clone()).unwrap();
+                    assert!(distance(actual, point(&view, *world)) < 1e-6, "{key} shifted at orbit step {step}, fov={fov}");
+                }
+                for stroke in strokes {
+                    assert!(
+                        scene
+                            .lines
+                            .iter()
+                            .any(|line| line.points.len() == stroke.len() && line.points.iter().zip(stroke).all(|(p, q)| p.dist(*q) < 1e-7)),
+                        "{key} stroke changed during the orbit at step {step}, fov={fov}"
+                    );
+                }
+            }
+        }
+        feed(&mut view, InputSource::Finger, InputPhase::Ended, 91, [545., 35.], 121.);
+        assert!(view.camera.back().dot(initial.back()) < -0.5);
+        assert!(view.take_tool_work().is_none());
+    }
+}
+
+#[test]
+fn body_rotation_arrows_track_the_grabbed_side_of_an_edge_on_arc() {
+    use solidcraft_render::{Scene, StandardView};
+
+    let (adapter, mut view) = proof();
+    let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
+    let edit = adapter.begin_model(755, Some("solid.move"), None, &[Sel::Body { name }]).unwrap();
+    let pivot = edit.handle.as_ref().unwrap().point();
+    view.begin_model(edit).unwrap();
+    view.camera.set_view(StandardView::Front);
+    view.camera.yaw = -std::f64::consts::FRAC_PI_4;
+    view.camera.fov = 0.;
+    view.changed();
+
+    // The Z arc folds back on itself at 45°. Its 10° tail has one visible match.
+    // At 30° and 60° the screen points coincide, so a drag must retain its side.
+    let handles = view.move_handles().unwrap();
+    let mut scene = Scene::default();
+    handles.draw(&mut scene, view.metrics.scale);
+    let arc = scene.lines.iter().find(|l| l.points.len() > 3 && l.points.iter().all(|p| (p.z - pivot.z).abs() < 1e-7)).unwrap();
+    let tail = arc.points[0];
+    let radial = tail - pivot;
+    let (sin, cos) = 20_f64.to_radians().sin_cos();
+    let start = point(&view, tail);
+    let end = point(&view, pivot + radial * cos + Vec3::Z.cross(radial) * sin);
+    assert_eq!(handles.hit(start), Some(crate::move_handles::MoveGrip::Rotate(Vec3::Z, "rotate_z")));
+    let (advance, radius) = handles.rotation_delta("rotate_z", start, end, None).unwrap();
+    let (reverse, _) = handles.rotation_delta("rotate_z", end, start, Some(radius)).unwrap();
+    assert!((advance - 20.).abs() < 1e-6 && (reverse + 20.).abs() < 1e-6, "forward={advance}, reverse={reverse}");
 }
 
 #[test]
