@@ -1,9 +1,32 @@
 import Metal
 import QuartzCore
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
+
+/// UIKit resolves the system double-tap interval, including pointer and Pencil taps.
+/// Observing the result leaves the original contacts available to the viewport.
+private final class BodyTapObserver: UITapGestureRecognizer {
+    var resolved: ((Bool) -> Void)?
+
+    override func reset() {
+        let matched = state == .ended
+        super.reset()
+        resolved?(matched)
+    }
+}
 
 final class MetalCanvas: UIView, UIGestureRecognizerDelegate, UIPencilInteractionDelegate {
     var connectedEdgeSelectionEnabled = true
+    var bodyMoveTapEnabled = true {
+        didSet {
+            resetSelectionTapAction()
+            bodyTap.isEnabled = bodyMoveTapEnabled
+        }
+    }
+    private enum TapDecision { case single, waiting, double }
+    private var tapDecision = TapDecision.single
+    private var selectionTapAction: (() -> Void)?
+    private let bodyTap = BodyTapObserver()
     var displayingPreview = false
     var geometryRevision: UInt64?
     var viewportEpoch: UInt64?
@@ -81,9 +104,43 @@ final class MetalCanvas: UIView, UIGestureRecognizerDelegate, UIPencilInteractio
         addGestureRecognizer(undoTap)
         addGestureRecognizer(redoTap)
         undoTap.require(toFail: redoTap)
+        bodyTap.numberOfTapsRequired = 2
+        bodyTap.allowedTouchTypes = [UITouch.TouchType.direct, .pencil, .indirectPointer].map { NSNumber(value: $0.rawValue) }
+        bodyTap.cancelsTouchesInView = false
+        bodyTap.delaysTouchesBegan = false
+        bodyTap.delaysTouchesEnded = false
+        bodyTap.delegate = self
+        bodyTap.resolved = { [weak self] matched in
+            guard let self, self.tapDecision == .waiting else { return }
+            self.tapDecision = matched ? .double : .single
+            let action = self.selectionTapAction
+            self.selectionTapAction = nil
+            if !matched { action?() }
+        }
+        addGestureRecognizer(bodyTap)
     }
 
     required init?(coder: NSCoder) { nil }
+
+    func afterSingleSelectionTap(_ action: @escaping () -> Void) {
+        switch tapDecision {
+        case .single: action()
+        case .waiting: selectionTapAction = action
+        case .double: break
+        }
+    }
+
+    func resetSelectionTapAction() {
+        selectionTapAction = nil
+        tapDecision = .single
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === bodyTap {
+            tapDecision = .waiting
+        }
+        return true
+    }
 
     private func historyTap(fingers: Int, action: Selector) -> UITapGestureRecognizer {
         let tap = UITapGestureRecognizer(target: self, action: action)
@@ -178,6 +235,11 @@ final class MetalCanvas: UIView, UIGestureRecognizerDelegate, UIPencilInteractio
                     geometry_revision: geometryRevision, consumed: false,
                     shift: event?.modifierFlags.contains(.shift) == true, button: buttons[key] ?? 0, scroll: 0)
                 sample.tap_count = connectedEdgeSelectionEnabled ? UInt32(clamping: value.tapCount) : 0
+                sample.body_move_tap = bodyMoveTapEnabled && value.tapCount == 2 && sample.button == 0 && !sample.shift
+                if sample.body_move_tap && phase == .ended {
+                    tapDecision = .double
+                    selectionTapAction = nil
+                }
                 sample.azimuth = source == .pencil ? Double(value.azimuthAngle(in: self)) : nil
                 samples.append(sample)
             }
@@ -216,6 +278,7 @@ final class MetalCanvas: UIView, UIGestureRecognizerDelegate, UIPencilInteractio
     }
 
     func cancelInput() {
+        resetSelectionTapAction()
         dimensionTaps.cancel()
         resetHistoryGestures()
         fingerOrigins.removeAll()

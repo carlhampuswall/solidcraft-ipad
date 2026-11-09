@@ -513,6 +513,7 @@ fn event(source: InputSource, phase: InputPhase, id: u64, p: [f64; 2], time: f64
         sketch_annotation: None,
         shift: false,
         tap_count: 0,
+        body_move_tap: false,
         button: 0,
         scroll: 0.0,
     }
@@ -9497,6 +9498,90 @@ fn modelling_dismissal_preserves_navigation_geometry_hits_and_legacy_preference(
 }
 
 #[test]
+fn body_move_handles_accumulate_three_axis_drags_and_keep_the_copy_under_the_arrows() {
+    let (adapter, mut view) = proof();
+    let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
+    let edit = adapter.begin_model(753, Some("solid.move"), None, &[Sel::Body { name: name.clone() }]).unwrap();
+    let origin = edit.handle.as_ref().unwrap().point();
+    let history = adapter.session.undo.len();
+    view.camera.fov = 0.;
+    view.begin_model(edit.clone()).unwrap();
+    let mut params = edit.params.clone();
+    params["copy"] = json!(true);
+    let preview = adapter.prepare_model(&edit, params, false).unwrap();
+    view.publish_model(753, &preview).unwrap();
+    let mut shift = Vec3::ZERO;
+    for (key, axis, amount, source) in
+        [("x", Vec3::X, 8., InputSource::Indirect), ("y", Vec3::Y, -6., InputSource::Finger), ("z", Vec3::Z, 4., InputSource::Pencil)]
+    {
+        let camera = view.camera;
+        let arrows = &view.diagnostic()["move_handles"];
+        let start: [f64; 2] = serde_json::from_value(arrows[key].clone()).unwrap();
+        let center = point(&view, origin + shift);
+        let target = point(&view, origin + shift + axis * amount);
+        let end = [start[0] + target[0] - center[0], start[1] + target[1] - center[1]];
+        for (phase, position, time) in [(InputPhase::Began, start, 1.), (InputPhase::Moved, end, 2.), (InputPhase::Ended, end, 3.)] {
+            let mut event = sample(&view, source, phase, 91, position, time);
+            event.display_preview = true;
+            view.input(event).unwrap();
+        }
+        let work = view.take_tool_work().unwrap_or_else(|| panic!("missing {key} proposal: {}", view.diagnostic()));
+        let current = view.model_edit(753).unwrap();
+        let prepared = adapter.prepare_tool_with_model(work, Some(current)).unwrap();
+        assert!(view.publish_tool_preview(prepared));
+        shift += axis * amount;
+        let handle = view.modelling.as_ref().unwrap().handle.as_ref().unwrap();
+        assert!(handle.point().dist(origin + shift) < 1e-6);
+        let frame = view.snapshot().unwrap();
+        let moved = frame.selected_bodies.first().unwrap();
+        assert_ne!(moved, &name);
+        assert!(frame.model.picks.bodies.iter().find(|body| body.name == *moved).unwrap().mesh.bounds().center().dist(origin + shift) < 1e-6);
+        assert_eq!(view.camera, camera);
+    }
+    view.cancel_model();
+    assert!(view.diagnostic()["move_handles"].is_null());
+    assert_eq!(adapter.session.undo.len(), history);
+}
+
+#[test]
+fn body_move_handles_keep_depth_and_overlapping_axes_reachable() {
+    let (adapter, mut view) = proof();
+    let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
+    let edit = adapter.begin_model(754, Some("solid.move"), None, &[Sel::Body { name }]).unwrap();
+    view.begin_model(edit).unwrap();
+    view.camera.fov = 0.;
+    view.select_tap(None, false, 1);
+    assert!(matches!(view.selection(), [Sel::Body { .. }]));
+    view.command("view.tool_handles", &json!({"enabled":false})).unwrap();
+    assert!(view.move_handles().is_none() && view.handle_point().is_none());
+    view.command("view.tool_handles", &json!({"enabled":true})).unwrap();
+    view.command("view.top", &json!({})).unwrap();
+    let arrows = &view.diagnostic()["move_handles"];
+    assert_eq!(arrows["z"], arrows["center"], "the end-on axis has a ring at the pivot");
+    let center: [f64; 2] = serde_json::from_value(arrows["z"].clone()).unwrap();
+    let end = [center[0], center[1] - 20.];
+    feed(&mut view, InputSource::Finger, InputPhase::Began, 91, center, 1.);
+    feed(&mut view, InputSource::Finger, InputPhase::Ended, 91, end, 2.);
+    let work = view.take_tool_work().unwrap();
+    let ToolOperation::Modelling { params, .. } = work.operation else { panic!("expected axis drag") };
+    assert_ne!(params["translate_z"], "0 mm");
+    let offset = view.modelling.as_ref().unwrap().handle.as_ref().unwrap().translation.unwrap();
+    assert!(offset.z > 0.);
+    assert_eq!((offset.x, offset.y), (0., 0.));
+
+    view.camera.yaw = -std::f64::consts::FRAC_PI_4;
+    view.camera.pitch = 0.;
+    view.changed();
+    let arrows = view.move_handles().unwrap();
+    let positions = arrows.positions();
+    let handle = view.modelling.as_ref().unwrap().handle.as_ref().unwrap();
+    for (key, axis) in [("x", Vec3::X), ("y", Vec3::Y), ("z", Vec3::Z)] {
+        let tip: [f64; 2] = serde_json::from_value(positions[key].clone()).unwrap();
+        assert_eq!(arrows.hit(tip, handle).unwrap().normal, axis);
+    }
+}
+
+#[test]
 fn modelling_direct_handle_accepts_finger_and_pointer_and_preserves_legacy_preference() {
     for source in [InputSource::Finger, InputSource::Indirect] {
         let (adapter, mut viewport, _) = modelling_input_fixture();
@@ -11844,6 +11929,72 @@ fn connected_edge_walk_uses_only_endpoints_and_refuses_partial_oversized_groups(
 }
 
 #[test]
+fn body_move_double_tap_selects_only_the_touched_body_and_binds_the_request_to_that_pick() {
+    for source in [InputSource::Finger, InputSource::Pencil, InputSource::Indirect] {
+        let (adapter, mut view) = proof();
+        let history = adapter.session.undo.len();
+        view.command("view.top", &json!({})).unwrap();
+        let at = point(&view, Vec3::new(20., 15., 10.));
+        let Some(Sel::Face { body, .. }) = view.pick(at, None) else { panic!("fixture face") };
+        for (contact, double) in [(1, false), (2, true)] {
+            for phase in [InputPhase::Began, InputPhase::Ended] {
+                let mut e = sample(&view, source, phase, contact, at, contact as f64);
+                e.body_move_tap = double;
+                view.input(e).unwrap();
+            }
+            if !double {
+                assert!(view.diagnostic()["input"]["requested_body_move"].is_null());
+            }
+        }
+        assert_eq!(view.selection(), &[Sel::Body { name: body.clone() }]);
+        let value = &view.diagnostic()["input"]["requested_body_move"];
+        let request: BodyMoveRequest = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(value["body"], body);
+        assert!(view.body_move_requested(&request));
+        assert_eq!(view.snapshot().unwrap().selected_bodies, [body]);
+        assert_eq!(adapter.session.undo.len(), history);
+        view.command("select.clear", &json!({})).unwrap();
+        assert!(!view.body_move_requested(&request));
+    }
+}
+
+#[test]
+fn body_move_shortcut_ignores_modified_stale_cancelled_and_overlapping_contacts() {
+    let (_, mut view) = proof();
+    view.command("view.top", &json!({})).unwrap();
+    let at = point(&view, Vec3::new(20., 15., 10.));
+    for condition in ["secondary", "shift", "consumed", "stale_camera", "stale_model", "cancel", "drag", "overlap", "preview", "disabled"] {
+        let phase = if condition == "cancel" { InputPhase::Cancelled } else { InputPhase::Ended };
+        for phase in [InputPhase::Began, phase] {
+            let mut e = sample(&view, InputSource::Indirect, phase, 1, at, 2.);
+            e.body_move_tap = condition != "disabled";
+            e.tap_count = 2;
+            e.shift = condition == "shift";
+            e.button = u8::from(condition == "secondary");
+            e.consumed = condition == "consumed";
+            e.display_preview = condition == "preview";
+            if condition == "stale_camera" {
+                e.camera_epoch = Some(0)
+            }
+            if condition == "stale_model" {
+                e.geometry_revision = Some(0)
+            }
+            if phase == InputPhase::Ended && condition == "drag" {
+                e.x_points += 20.;
+                e.x_pixels = e.scale * e.x_points;
+            }
+            view.input(e).unwrap();
+            if phase == InputPhase::Began && condition == "overlap" {
+                for other in [InputPhase::Began, InputPhase::Ended] {
+                    feed(&mut view, InputSource::Finger, other, 2, at, 2.);
+                }
+            }
+        }
+        assert!(view.diagnostic()["input"]["requested_body_move"].is_null(), "{condition}");
+    }
+}
+
+#[test]
 fn connected_edge_double_taps_expand_sketch_endpoints_without_editing_or_toggling_the_group_off() {
     for (source, handles, scale) in [
         (InputSource::Pencil, true, 1.),
@@ -11927,4 +12078,85 @@ fn connected_edge_solid_groups_stay_in_the_picked_body_and_exclude_polyline_midd
     assert_eq!(group.first(), Some(&picked));
     assert_eq!(group.len(), 2);
     assert!(group.iter().all(|s| matches!(s, Sel::Edge { body, index: 0 | 1, .. } if body == "One")));
+}
+
+#[test]
+fn modelling_body_move_previews_move_and_copy_from_the_same_source_and_commits_once() {
+    let (mut adapter, mut viewport) = proof();
+    let selection = [Sel::Body { name: "Foundation".into() }];
+    let edit = adapter.begin_model(1, Some("solid.move"), None, &selection).unwrap();
+    assert_eq!(edit.params["copy"], false);
+    assert!(adapter.unchanged_body_move(&edit, &edit.params));
+    for (key, value) in [("translate_y", json!("5 mm - 5 mm")), ("body", json!("Unknown")), ("copy", json!(true))] {
+        let mut intentional = edit.params.clone();
+        intentional[key] = value;
+        assert!(!adapter.unchanged_body_move(&edit, &intentional));
+    }
+    viewport.begin_model(edit.clone()).unwrap();
+    assert_eq!(viewport.selection(), &selection);
+    let original = edit.handle.as_ref().unwrap().point();
+    let base = adapter.session.doc.clone();
+    let history = adapter.session.undo.len();
+    let mut params = edit.params.clone();
+    params["translate_x"] = json!("-12 mm");
+    params["translate_y"] = json!("4 mm + 2 mm");
+    params["translate_z"] = json!("1 cm");
+    let moved = original + Vec3::new(-12., 6., 10.);
+    let centre = |scene: &SceneSnapshot, name: &str| scene.picks.bodies.iter().find(|body| body.name == name).unwrap().mesh.bounds().center();
+
+    for copy in [false, true, false] {
+        params["copy"] = json!(copy);
+        let preview = adapter.prepare_model(&edit, params.clone(), false).unwrap();
+        assert_eq!(preview.model.body_count, if copy { 2 } else { 1 });
+        assert!(preview.handle.as_ref().unwrap().point().dist(moved) < 1e-6);
+        if copy {
+            assert!(centre(&preview.model, "Foundation").dist(original) < 1e-6);
+            assert!(centre(&preview.model, preview.reply["created_bodies"][0].as_str().unwrap()).dist(moved) < 1e-6);
+        } else {
+            assert!(centre(&preview.model, "Foundation").dist(moved) < 1e-6);
+        }
+        viewport.publish_model(1, &preview).unwrap();
+        assert!(Arc::ptr_eq(&base, &adapter.session.doc));
+        assert_eq!(adapter.session.undo.len(), history);
+    }
+    viewport.cancel_model();
+    assert!(centre(&viewport.snapshot().unwrap().model, "Foundation").dist(original) < 1e-6);
+    for (key, value) in [("body", json!("missing")), ("copy", json!("true")), ("translate_z", json!("bad expression"))] {
+        let mut invalid = params.clone();
+        invalid[key] = value;
+        assert!(adapter.prepare_model(&edit, invalid, true).is_err());
+    }
+    assert!(Arc::ptr_eq(&base, &adapter.session.doc));
+
+    params["copy"] = json!(true);
+    modelling_commit(&mut adapter, &edit, params);
+    assert_eq!(adapter.session.undo.len(), history + 1);
+    assert_eq!(adapter.snapshot().unwrap().body_count, 2);
+    adapter.execute("edit.undo", json!({})).unwrap();
+    let restored = adapter.snapshot().unwrap();
+    assert_eq!(restored.body_count, 1);
+    assert!(centre(&restored, "Foundation").dist(original) < 1e-6);
+    adapter.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(adapter.snapshot().unwrap().body_count, 2);
+}
+
+#[test]
+fn modelling_body_move_uses_world_axes_on_a_rotated_component() {
+    let mut adapter = SessionAdapter::new();
+    adapter.execute("component.create", json!({"name":"Bracket","grounded":false})).unwrap();
+    adapter.execute("solid.box", json!({"length":8,"width":6,"height":4,"body_name":"Foot"})).unwrap();
+    adapter.execute("component.activate", json!({"component":"root"})).unwrap();
+    adapter.execute("occurrence.move", json!({"occurrence":"Bracket:1","axis":[1,0,0],"angle":"90 deg","translate":[17,23,31]})).unwrap();
+    let centre = |adapter: &SessionAdapter| adapter.session.world_state().unwrap().body("Foot").unwrap().mesh().bounds().center();
+    let source = centre(&adapter);
+    let edit = adapter.begin_model(2, Some("solid.move"), None, &[Sel::Body { name: "Foot".into() }]).unwrap();
+    let mut params = edit.params.clone();
+    params["translate_y"] = json!("-9 mm");
+    let preview = adapter.prepare_model(&edit, params.clone(), false).unwrap();
+    let target = source - Vec3::Y * 9.;
+    assert!(preview.handle.as_ref().unwrap().point().dist(target) < 1e-6);
+    modelling_commit(&mut adapter, &edit, params);
+    assert!(centre(&adapter).dist(target) < 1e-6);
+    adapter.execute("edit.undo", json!({})).unwrap();
+    assert!(centre(&adapter).dist(source) < 1e-6);
 }

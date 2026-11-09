@@ -825,6 +825,10 @@ impl Viewport {
 
     /// A double tap expands selection; it never toggles off the first tap's edge.
     pub(crate) fn select_tap(&mut self, hit: Option<Sel>, add: bool, tap_count: u32) {
+        // The Move form owns its source until Apply, Cancel, or a change in its body picker.
+        if self.modelling.as_ref().is_some_and(|edit| edit.operation == "solid.move") {
+            return;
+        }
         if tap_count != 2 || self.origin.choosing || self.modelling.is_some() || self.contacts.sketch.tool != "select" {
             self.select(hit, add);
             return;
@@ -878,6 +882,7 @@ impl Viewport {
     }
 
     pub(crate) fn select(&mut self, hit: Option<Sel>, add: bool) {
+        self.contacts.requested_body_move = None;
         let body_field = self.modelling.as_ref().and_then(|edit| edit.body_pick_field()).map(str::to_string);
         let source_field =
             self.modelling.as_ref().and_then(|edit| edit.selection_field.as_deref()).filter(|field| *field == "edges" || *field == "profile");
@@ -990,7 +995,7 @@ impl Viewport {
         };
         for selected in selection {
             match selected {
-                Sel::Body { name } => names.push(name.clone()),
+                Sel::Body { name } => names.push(self.preview_body_name(name).to_owned()),
                 Sel::Occurrence { path } => {
                     names.extend(model.occurrence_paths.iter().filter(|(_, p)| p.starts_with(path)).map(|(name, _)| name.clone()))
                 }
@@ -1005,6 +1010,16 @@ impl Viewport {
         names.sort();
         names.dedup();
         names
+    }
+
+    // Selection stays attached to the source body. During a copy preview its
+    // visible feedback follows the new body where the handles are.
+    fn preview_body_name<'a>(&'a self, source: &'a str) -> &'a str {
+        self.modelling
+            .as_ref()
+            .filter(|edit| edit.operation == "solid.move" && edit.params["body"] == source && (edit.preview.is_some() || edit.last_preview.is_some()))
+            .and_then(|edit| edit.reply["created_bodies"].get(0)?.as_str())
+            .unwrap_or(source)
     }
 
     pub fn diagnostic(&self) -> Value {
@@ -1029,7 +1044,8 @@ impl Viewport {
             "touch_twist":{"enabled":self.two_finger_twist},
             "sketch_rotation_snap":{"enabled":self.sketch_rotation_snap},
             "tool_dismissal":{"cancel_on_dismiss":self.cancel_tools_on_dismiss},
-            "handle":self.handle(),"handle_point":self.handle_point(),"model_value":self.model_value(),"annotations":self.sketch_annotations(),"constraint_indicators":self.sketch_constraint_indicators()})
+            "handle":self.handle(),"handle_point":self.handle_point(),"model_value":self.model_value(),
+            "move_handles":self.move_handles().map(|arrows| arrows.positions()),"annotations":self.sketch_annotations(),"constraint_indicators":self.sketch_constraint_indicators()})
     }
 
     /// Presentation data uses the same camera and endpoint as the renderer/picker.
@@ -1040,6 +1056,11 @@ impl Viewport {
         }
         let edit = self.modelling.as_ref()?;
         let handle = edit.handle.as_ref()?;
+        // The move form has a field for each axis. A value badge over the
+        // shared center would intercept presses on the three arrows.
+        if handle.translation.is_some() {
+            return None;
+        }
         let position = crate::picking::project(self.vp(), handle.point(), self.metrics.pixels())?;
         let position = [position[0] / self.metrics.scale, position[1] / self.metrics.scale];
         if !(0.0..=self.metrics.width_points).contains(&position[0]) || !(0.0..=self.metrics.height_points).contains(&position[1]) {
@@ -1195,7 +1216,8 @@ impl Viewport {
         self.projection_feedback(&mut scene);
         // Selection still belongs to the authoritative source revision while a
         // provisional shape changes its topology. Draw its real source edges/faces.
-        let source = if self.modelling.is_some() { self.model.as_ref() } else { self.display_model() };
+        let source =
+            if self.modelling.as_ref().is_some_and(|edit| edit.operation != "solid.move") { self.model.as_ref() } else { self.display_model() };
         let Some(model) = source else { return scene };
         if let Some(display) = self.display_model() {
             let size = (self.camera.half_height() * 0.08).clamp(2., 30.);
@@ -1213,7 +1235,9 @@ impl Viewport {
                 }
             }
         }
-        if let Some(p) = self.handle_point() {
+        if let Some(arrows) = self.move_handles() {
+            arrows.draw(&mut scene, self.metrics.scale);
+        } else if let Some(p) = self.handle_point() {
             let (right, up, _) = self.camera.basis();
             let size = 7.0 * 2.0 * self.camera.half_height() / self.metrics.height_points.max(1.0);
             let arrow = self.direct_handles
@@ -1321,11 +1345,11 @@ impl Viewport {
                 continue;
             }
             let name = match sel {
-                Sel::Body { name } => name,
-                Sel::Face { body, .. } | Sel::Edge { body, .. } | Sel::Vertex { body, .. } => body,
+                Sel::Body { name } => self.preview_body_name(name),
+                Sel::Face { body, .. } | Sel::Edge { body, .. } | Sel::Vertex { body, .. } => body.as_str(),
                 _ => continue,
             };
-            let Some(body) = model.picks.bodies.iter().find(|b| &b.name == name) else { continue };
+            let Some(body) = model.picks.bodies.iter().find(|b| b.name == name) else { continue };
             let mesh = &body.mesh;
             let line = |points| SceneLine { points, color, alpha: 1.0, width: 3.0 * self.metrics.scale, on_top: false };
             match sel {

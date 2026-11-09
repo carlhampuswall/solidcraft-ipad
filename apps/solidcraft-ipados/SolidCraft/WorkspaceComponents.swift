@@ -2291,7 +2291,7 @@ final class ModellingInspector: UIStackView {
     private lazy var otherOptionsButton = WorkspaceButton(InspectorText.text("more_options"), action: {})
     var onResultPicker: ((UIView) -> Void)?
     var onExtrusionError: ((BridgeError) -> Void)?
-    private let operation: String?
+    let operation: String?
     private(set) var params: [String: PresentationJSON]
     private(set) var fields: [ModellingState.Field]
     private(set) var selectionField: String?
@@ -2412,7 +2412,7 @@ final class ModellingInspector: UIStackView {
                 addArrangedSubview(help)
             }
             addArrangedSubview(feedback)
-        } else if !isAttachmentRepair && !hasBodyPicks { addArrangedSubview(select) }
+        } else if !isAttachmentRepair && !hasBodyPicks && operation != "solid.move" { addArrangedSubview(select) }
         footer.axis = .vertical; footer.spacing = 8
         if compact && !self.minimal {
             let divider = UIView(); divider.backgroundColor = WorkspaceStyle.separator
@@ -2744,7 +2744,7 @@ final class ModellingInspector: UIStackView {
             preview.accessibilityIdentifier = "workspace-model-preview"
             preview.availability(enabled: !ModellingFormPresentation.needsCombineBodies(params))
             fieldsStack.addArrangedSubview(preview); fieldViews.append(preview)
-        } else if compact && !minimal && !directSurfaceControls && !isAttachmentRepair && !fields.contains(where: { $0.key == "profile" && $0.kind == "reference" }) {
+        } else if compact && !minimal && !directSurfaceControls && !isAttachmentRepair && operation != "solid.move" && !fields.contains(where: { $0.key == "profile" && $0.kind == "reference" }) {
             fieldsStack.addArrangedSubview(select)
         }
         updateAvailability()

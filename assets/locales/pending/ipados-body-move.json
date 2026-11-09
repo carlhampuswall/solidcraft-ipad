@@ -1,0 +1,42 @@
+{
+  "en": {
+    "ui.ipados.body_move.choose_body": "Select a body to move.",
+    "ui.ipados.body_move.choose_copy": "Choose whether to create a copy.",
+    "ui.ipados.body_move.copy": "Create copy"
+  },
+  "ar": {
+    "ui.ipados.body_move.choose_body": "حدد جسماً لنقله.",
+    "ui.ipados.body_move.choose_copy": "اختر ما إذا كنت تريد إنشاء نسخة.",
+    "ui.ipados.body_move.copy": "إنشاء نسخة"
+  },
+  "de": {
+    "ui.ipados.body_move.choose_body": "Wähle einen Körper zum Verschieben.",
+    "ui.ipados.body_move.choose_copy": "Wähle, ob eine Kopie erstellt werden soll.",
+    "ui.ipados.body_move.copy": "Kopie erstellen"
+  },
+  "he": {
+    "ui.ipados.body_move.choose_body": "יש לבחור גוף להזזה.",
+    "ui.ipados.body_move.choose_copy": "יש לבחור אם ליצור עותק.",
+    "ui.ipados.body_move.copy": "יצירת עותק"
+  },
+  "ja": {
+    "ui.ipados.body_move.choose_body": "移動するボディを選択してください。",
+    "ui.ipados.body_move.choose_copy": "コピーを作成するかどうかを選択してください。",
+    "ui.ipados.body_move.copy": "コピーを作成"
+  },
+  "ko": {
+    "ui.ipados.body_move.choose_body": "이동할 바디를 선택하세요.",
+    "ui.ipados.body_move.choose_copy": "복사본을 만들지 선택하세요.",
+    "ui.ipados.body_move.copy": "복사본 만들기"
+  },
+  "vi": {
+    "ui.ipados.body_move.choose_body": "Chọn một vật thể để di chuyển.",
+    "ui.ipados.body_move.choose_copy": "Chọn có tạo bản sao hay không.",
+    "ui.ipados.body_move.copy": "Tạo bản sao"
+  },
+  "zh": {
+    "ui.ipados.body_move.choose_body": "请选择要移动的实体。",
+    "ui.ipados.body_move.choose_copy": "请选择是否创建副本。",
+    "ui.ipados.body_move.copy": "创建副本"
+  }
+}

@@ -22,6 +22,7 @@ const TOOLS: &[&str] = &[
     "solid.hole",
     "solid.thread",
     "solid.combine",
+    "solid.move",
     "solid.pattern.rectangular",
     "solid.pattern.circular",
     "solid.pattern.path",
@@ -91,6 +92,7 @@ impl ModelEdit {
             "solid.hole" => empty("sketch"),
             "solid.thread" => empty("face"),
             "solid.combine" => empty("target") || empty("tools"),
+            "solid.move" => empty("body"),
             "solid.loft" => empty("sections"),
             "solid.pattern.rectangular" | "solid.pattern.circular" | "solid.pattern.path" | "solid.mirror" => match params["source_mode"].as_str() {
                 Some("bodies") => empty("bodies"),
@@ -197,6 +199,9 @@ impl ModelEdit {
 #[derive(Clone, PartialEq, Serialize)]
 pub struct ModelHandle {
     pub origin: solidcore_record::Vec3,
+    /// Body Move has three independent world-axis offsets around the same centre.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) translation: Option<solidcore_record::Vec3>,
     pub normal: solidcore_record::Vec3,
     pub distance: f64,
     pub factor: f64,
@@ -208,7 +213,9 @@ pub struct ModelHandle {
 }
 impl ModelHandle {
     pub(crate) fn point(&self) -> solidcore_record::Vec3 {
-        if self.angular {
+        if let Some(translation) = self.translation {
+            self.origin + translation
+        } else if self.angular {
             let angle = self.distance.to_radians();
             self.origin + (self.arm * angle.cos() + self.normal.cross(self.arm) * angle.sin()) * self.size
         } else {
@@ -968,6 +975,9 @@ impl SessionAdapter {
     }
 
     fn extrusion_handle(&self, edit: &ModelEdit) -> Option<ModelHandle> {
+        if edit.operation == "solid.move" {
+            return self.body_move_handle(edit);
+        }
         if edit.operation == "sketch.fillet" {
             return self.sketch_fillet_handle(edit);
         }
@@ -1035,6 +1045,7 @@ impl SessionAdapter {
         };
         Some(ModelHandle {
             origin,
+            translation: None,
             normal,
             distance,
             factor,
@@ -1043,6 +1054,40 @@ impl SessionAdapter {
             angular: false,
             arm,
             size: 20.,
+        })
+    }
+
+    fn body_move_handle(&self, edit: &ModelEdit) -> Option<ModelHandle> {
+        use solidcore_record::Vec3;
+
+        let length = |key: &str| {
+            let value = edit.params.get(key)?;
+            value.as_f64().or_else(|| self.session.doc.eval(value.as_str()?, solidcraft_engine::doc::expr::Kind::Length).ok())
+        };
+        let translation = Vec3::new(length("translate_x")?, length("translate_y")?, length("translate_z")?);
+        let world = self.session.world_state().ok()?;
+        // The bounds centre locates the viewport control only. The shared Move
+        // command receives the selected world body name and raw expressions.
+        let origin = world.body(edit.params["body"].as_str()?)?.mesh().bounds().center();
+        if !origin.is_finite() || !translation.is_finite() {
+            return None;
+        }
+        let (normal, parameter, distance) = match edit.handle.as_ref().map(|handle| handle.parameter.as_str()) {
+            Some("translate_y") => (Vec3::Y, "translate_y", translation.y),
+            Some("translate_z") => (Vec3::Z, "translate_z", translation.z),
+            _ => (Vec3::X, "translate_x", translation.x),
+        };
+        Some(ModelHandle {
+            origin,
+            translation: Some(translation),
+            normal,
+            distance,
+            factor: 1.,
+            parameter: parameter.into(),
+            units: "mm".into(),
+            angular: false,
+            arm: Vec3::ZERO,
+            size: 0.,
         })
     }
 
@@ -1121,6 +1166,7 @@ impl SessionAdapter {
         }
         Some(ModelHandle {
             origin,
+            translation: None,
             normal,
             distance,
             factor: 1.,
@@ -1157,6 +1203,7 @@ impl SessionAdapter {
         let distance = self.session.doc.eval(edit.params["distance"].as_str()?, solidcraft_engine::doc::expr::Kind::Length).ok()?;
         Some(ModelHandle {
             origin: spot.point,
+            translation: None,
             normal: normal.vec(),
             distance,
             factor: 1.,
@@ -1171,7 +1218,12 @@ impl SessionAdapter {
     pub fn refresh_model(&self, edit: &ModelEdit, selection: &[Sel], params: Option<Value>) -> Result<ModelEdit, AdapterError> {
         self.validate_model(edit)?;
         let selecting_targets = edit.selection_field.as_deref() == Some("targets");
-        let mut refreshed = if edit.feature.is_some() || crate::assembly::supported(&edit.operation) || selecting_targets || edit.has_body_picks() {
+        let mut refreshed = if edit.feature.is_some()
+            || edit.operation == "solid.move"
+            || crate::assembly::supported(&edit.operation)
+            || selecting_targets
+            || edit.has_body_picks()
+        {
             edit.clone()
         } else {
             self.begin_model(edit.token, Some(&edit.operation), None, selection)?
@@ -1413,6 +1465,24 @@ impl SessionAdapter {
     }
 
     fn create_model_form(&self, edit: &mut ModelEdit, selection: &[Sel]) -> Result<(), AdapterError> {
+        if edit.operation == "solid.move" {
+            let world = self.session.world_state()?;
+            let source = selection.iter().find_map(|pick| match pick {
+                Sel::Body { name } | Sel::Face { body: name, .. } | Sel::Edge { body: name, .. } | Sel::Vertex { body: name, .. } => {
+                    world.body(name).map(|_| name)
+                }
+                _ => None,
+            });
+            edit.params = json!({"body":source,"copy":false});
+            let bodies = world.bodies.iter().map(|body| option(&body.name, json!(body.name))).collect();
+            edit.fields.push(field("body", "ui.ipados.modelling.field.body", "choice", bodies));
+            edit.fields.push(field("copy", "ui.ipados.body_move.copy", "choice", boolean_choices()));
+            for key in ["translate_x", "translate_y", "translate_z"] {
+                edit.params[key] = json!("0 mm");
+                length_expression(&mut edit.fields, key, &format!("ui.ipados.assembly.field.{key}"));
+            }
+            return Ok(());
+        }
         if matches!(edit.operation.as_str(), "solid.fillet" | "solid.chamfer" | "solid.shell") {
             let bodies: std::collections::BTreeSet<_> = selection
                 .iter()
@@ -1736,6 +1806,23 @@ impl SessionAdapter {
         Ok(())
     }
 
+    /// Closing a stationary Move should leave no timeline entry. A formula that
+    /// currently evaluates to zero can drive a later move and must be retained.
+    pub fn unchanged_body_move(&self, edit: &ModelEdit, params: &Value) -> bool {
+        if edit.operation != "solid.move"
+            || self.validate_model(edit).is_err()
+            || params["copy"] != false
+            || params["body"] != edit.params["body"]
+            || edit.handle.is_none()
+        {
+            return false;
+        }
+        ["translate_x", "translate_y", "translate_z"].iter().all(|key| {
+            let value = &params[*key];
+            value.as_f64() == Some(0.) || value.as_str().is_some_and(|raw| matches!(raw.trim(), "0" | "0 mm" | "-0 mm"))
+        })
+    }
+
     /// Use the settled form on tap-away. A previous preview can still be on screen
     /// when the user clears the distance, and a newly typed depth may not have previewed yet.
     pub fn empty_extrusion_draft(&self, edit: &ModelEdit, params: &Value) -> bool {
@@ -1771,6 +1858,14 @@ impl SessionAdapter {
         }
         if edit.operation == "solid.extrude" {
             update_face_extrusion_target(&mut p, None);
+        }
+        if edit.operation == "solid.move" {
+            let name = params["body"].as_str().ok_or_else(|| error("selection", "ui.ipados.body_move.choose_body"))?;
+            if self.session.world_state()?.body(name).is_none() {
+                return Err(error("selection", "ui.ipados.body_move.choose_body"));
+            }
+            let copy = params["copy"].as_bool().ok_or_else(|| error("bad_params", "ui.ipados.body_move.choose_copy"))?;
+            p = json!({"bodies":[name],"translate":[params["translate_x"], params["translate_y"], params["translate_z"]],"copy":copy});
         }
         let target_feature = edit.feature.and_then(|id| self.session.doc.feature(id));
         if edit.editing_extrusion() && p["profile"].is_null() {
@@ -2068,12 +2163,13 @@ impl SessionAdapter {
         let treatment = matches!(edit.operation.as_str(), "solid.fillet" | "solid.chamfer" | "solid.shell")
             || target_feature
                 .is_some_and(|feature| matches!(feature.kind, FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::Shell { .. }));
-        let handle = if offset || face_extrude || treatment || edit.operation == "sketch.fillet" {
+        let handle = if offset || face_extrude || treatment || matches!(edit.operation.as_str(), "sketch.fillet" | "solid.move") {
             self.extrusion_handle(&updated)
         } else {
             scratch.extrusion_handle(&updated)
         };
-        Ok(PreparedModel { model, params, version: edit.version, handle, transaction, reply: Value::Null, feedback })
+        let reply = if edit.operation == "solid.move" { reply } else { Value::Null };
+        Ok(PreparedModel { model, params, version: edit.version, handle, transaction, reply, feedback })
     }
 
     fn extrusion_preview_scene(
@@ -2243,6 +2339,10 @@ impl SessionAdapter {
 }
 
 impl Viewport {
+    fn select_move_source(&mut self, params: &Value) {
+        self.selection = params["body"].as_str().map(|name| Sel::Body { name: name.into() }).into_iter().collect();
+    }
+
     pub fn update_model(&mut self, edit: ModelEdit) -> Result<(), AdapterError> {
         let current = self.model_edit(edit.token)?;
         if edit.params != current.params || edit.version != current.version {
@@ -2258,6 +2358,9 @@ impl Viewport {
         }
         if edit.live_profile_picking() {
             self.selection = edit.source_selection.clone();
+        }
+        if edit.operation == "solid.move" {
+            self.select_move_source(&edit.params);
         }
         self.modelling = Some(edit);
         self.changed();
@@ -2306,6 +2409,9 @@ impl Viewport {
         if edit.live_profile_picking() {
             self.selection = edit.source_selection.clone();
         }
+        if edit.operation == "solid.move" {
+            self.select_move_source(&edit.params);
+        }
         self.modelling = Some(edit);
         self.changed();
         Ok(())
@@ -2321,6 +2427,9 @@ impl Viewport {
             if !current {
                 return Err(error("stale_preview", "ui.ipados.attachment.pick_changed"));
             }
+        }
+        if edit.operation == "solid.move" {
+            self.select_move_source(&prepared.params);
         }
         if let Some(e) = &mut self.modelling {
             e.preview = Some(prepared.model.clone());

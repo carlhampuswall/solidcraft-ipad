@@ -285,6 +285,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 sketch_annotation: None,
                 shift: false,
                 tap_count: 0,
+                body_move_tap: false,
                 button: 0,
                 scroll: 0.0,
             })?;
@@ -335,6 +336,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             sketch_annotation: None,
             shift: false,
             tap_count: 0,
+            body_move_tap: false,
             button: 0,
             scroll: 0.0,
         })?;
@@ -530,6 +532,7 @@ fn edge_selection_proof(destination: &str) -> Result<(), Box<dyn std::error::Err
                 sketch_annotation: None,
                 shift: false,
                 tap_count: 0,
+                body_move_tap: false,
                 button: 0,
                 scroll: 0.,
             })?;
@@ -827,6 +830,7 @@ fn profile_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
             sketch_annotation: None,
             shift: false,
             tap_count: 0,
+            body_move_tap: false,
             button: 0,
             scroll: 0.,
         })?;
@@ -1989,6 +1993,7 @@ fn input_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
             sketch_annotation: None,
             shift: false,
             tap_count: 0,
+            body_move_tap: false,
             button: 0,
             scroll: 0.0,
         })?;

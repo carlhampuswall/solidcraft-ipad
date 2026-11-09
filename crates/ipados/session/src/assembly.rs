@@ -1050,6 +1050,7 @@ impl SessionAdapter {
         let arm = normal.cross(if normal.z.abs() > 0.9 { Vec3::Y } else { Vec3::Z }).normalized()?;
         Some(crate::modelling::ModelHandle {
             origin,
+            translation: None,
             normal,
             distance,
             factor: 1.,

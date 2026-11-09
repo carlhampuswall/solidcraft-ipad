@@ -73,6 +73,10 @@ pub struct InputEvent {
     /// UIKit click/tap count; zero preserves legacy single-pick replay.
     #[serde(default)]
     pub tap_count: u32,
+    /// UIKit recognised the second tap with the body Move shortcut enabled.
+    /// Independent of the preference for expanding connected edges.
+    #[serde(default)]
+    pub body_move_tap: bool,
     /// 0 primary, 1 secondary orbit, 2 middle pan.
     #[serde(default)]
     pub button: u8,
@@ -103,6 +107,17 @@ struct Contact {
     revision: Option<u64>,
     model_token: Option<u64>,
     empty_tap_camera: Option<u64>,
+    body_tap_camera: Option<u64>,
+}
+
+/// One viewport selection handed to the asynchronous native modelling form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodyMoveRequest {
+    sequence: u64,
+    document_id: String,
+    geometry_revision: u64,
+    body: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -144,6 +159,7 @@ pub(crate) struct Contacts {
     dismissed_model_token: Option<u64>,
     // Token and tap sequence allow native code to consume each request once.
     requested_model_apply: Option<[u64; 2]>,
+    pub(crate) requested_body_move: Option<BodyMoveRequest>,
 }
 
 impl Contacts {
@@ -169,6 +185,7 @@ impl Contacts {
     }
     pub fn clear(&mut self) {
         self.cancel_edit();
+        self.requested_body_move = None;
         self.items.clear();
         self.navigating = false;
         self.orbit_pivot = None;
@@ -225,11 +242,52 @@ impl Contacts {
             "navigation":self.navigating,"edit":self.drag.as_ref().map(|d|d.state),
             "radius":self.drag.as_ref().and_then(|d|match &d.work.operation {ToolOperation::Radius{radius,..}=>Some(*radius),_=>None}),"tool_pending":self.pending.is_some(),
             "tool":if self.sketch.active() {self.sketch.tool.as_str()} else if self.radius_tool {"post_radius"} else {"select"},"tool_event":self.tool_event,
-            "sketch":self.sketch.diagnostic(),"dismissed_model_token":self.dismissed_model_token,"requested_model_apply":self.requested_model_apply})
+            "sketch":self.sketch.diagnostic(),"dismissed_model_token":self.dismissed_model_token,"requested_model_apply":self.requested_model_apply,
+            "requested_body_move":self.requested_body_move})
     }
 }
 
 impl Viewport {
+    fn body_move_available(&self) -> bool {
+        !self.updating
+            && self.model.as_ref().is_some_and(|m| m.sketch.is_none())
+            && self.contacts.sketch.tool == "select"
+            && !self.contacts.radius_tool
+            && self.modelling.is_none()
+            && self.numeric.is_none()
+            && !self.origin.choosing
+            && self.plane_preview.is_none()
+            && self.projection.is_none()
+    }
+
+    /// The display and engine lanes can run independently between the tap and
+    /// opening the inspector. Bind the form to exactly the selection that issued it.
+    pub fn body_move_requested(&self, request: &BodyMoveRequest) -> bool {
+        self.contacts.requested_body_move.as_ref() == Some(request)
+            && self.body_move_available()
+            && self.model.as_ref().is_some_and(|m| m.document_id == request.document_id && m.geometry_revision == request.geometry_revision)
+            && matches!(self.selection.as_slice(), [Sel::Body { name }] if name == &request.body)
+    }
+
+    fn request_body_move(&mut self, point: [f64; 2], revision: Option<u64>) -> bool {
+        if !self.body_move_available() {
+            return false;
+        }
+        let body = match self.pick(point, revision) {
+            Some(Sel::Body { name }) => name,
+            Some(Sel::Face { body, .. } | Sel::Edge { body, .. } | Sel::Vertex { body, .. }) if !body.is_empty() => body,
+            _ => return false,
+        };
+        let Some(model) = &self.model else { return false };
+        let Some(sequence) = self.contacts.next_interaction.checked_add(1) else { return false };
+        let request =
+            BodyMoveRequest { sequence, body: body.clone(), document_id: model.document_id.clone(), geometry_revision: model.geometry_revision };
+        self.select(Some(Sel::Body { name: body }), false);
+        self.contacts.next_interaction = sequence;
+        self.contacts.requested_body_move = Some(request);
+        true
+    }
+
     fn empty_selection_space(&self, point: [f64; 2]) -> bool {
         let (Some(pixel), Some(model)) = (self.metrics.pixel(point), self.display_model()) else {
             return false;
@@ -615,7 +673,7 @@ impl Viewport {
     }
     pub(crate) fn handle_point(&self) -> Option<Vec3> {
         if let Some(h) = self.modelling.as_ref().and_then(|e| e.handle.as_ref()) {
-            return Some(h.point());
+            return (self.direct_handles || h.translation.is_none()).then(|| h.point());
         }
         let h = self.handle()?;
         Some(h.point(self.numeric.as_ref().map_or_else(
@@ -647,20 +705,28 @@ impl Viewport {
             return false;
         }
         if let Some(edit) = self.modelling.as_ref()
-            && let Some(h) = edit.handle.clone()
+            && let Some(handle) = &edit.handle
         {
-            let Some(p) = crate::picking::project(self.vp(), h.point(), self.metrics.pixels()) else {
-                return false;
-            };
             let Some(q) = self.metrics.pixel(point) else {
                 return false;
             };
-            if (p[0] - q[0]).hypot(p[1] - q[1]) / self.metrics.scale > if self.direct_handles { 24. } else { 16. } {
-                return false;
-            }
-            let Some(plane) = h.interaction_plane(&self.camera) else {
+            let h = if handle.translation.is_some() {
+                let local = q.map(|v| v / self.metrics.scale);
+                let Some(axis) = self.move_handles().and_then(|arrows| arrows.hit(local, handle)) else { return false };
+                axis
+            } else {
+                let Some(p) = crate::picking::project(self.vp(), handle.point(), self.metrics.pixels()) else { return false };
+                if (p[0] - q[0]).hypot(p[1] - q[1]) / self.metrics.scale > if self.direct_handles { 24. } else { 16. } {
+                    return false;
+                }
+                handle.clone()
+            };
+            let Some(mut plane) = h.interaction_plane(&self.camera) else {
                 return false;
             };
+            if h.translation.is_some() {
+                plane.origin = h.point();
+            }
             let Some(anchor) = self.plane_point(point, plane) else {
                 return false;
             };
@@ -689,6 +755,11 @@ impl Viewport {
             self.contacts.pending = None;
             self.contacts.drag =
                 Some(Drag { contact: e.id, anchor, anchor_radius: h.distance, work, state: EditState::Candidate, preview_version: None });
+            if h.translation.is_some()
+                && let Some(edit) = &mut self.modelling
+            {
+                edit.handle = Some(h);
+            }
             self.contacts.event(ToolPhase::Begin, Some(anchor));
             return true;
         }
@@ -744,9 +815,12 @@ impl Viewport {
                 let Some(h) = self.modelling.as_ref().and_then(|e| e.handle.as_ref()) else {
                     return;
                 };
-                let Some(plane) = h.interaction_plane(&self.camera) else {
+                let Some(mut plane) = h.interaction_plane(&self.camera) else {
                     return;
                 };
+                if h.translation.is_some() {
+                    plane.origin = if state == EditState::Rebase { h.point() } else { d.anchor };
+                }
                 (plane, h.factor)
             }
             _ => return,
@@ -822,6 +896,9 @@ impl Viewport {
                             edit.last_preview = Some(previous);
                         }
                         if let Some(h) = &mut edit.handle {
+                            if let Some(translation) = &mut h.translation {
+                                *translation += h.normal * (radius - h.distance);
+                            }
                             h.distance = radius;
                         }
                     }
@@ -926,6 +1003,7 @@ impl Viewport {
             return Ok(true);
         }
         if e.phase == InputPhase::Began {
+            self.contacts.requested_body_move = None;
             if self.contacts.items.contains_key(&e.id) {
                 return Ok(false);
             }
@@ -1021,10 +1099,18 @@ impl Viewport {
                 && self.projection.is_none()
                 && self.empty_selection_space(point))
             .then_some(self.camera_epoch);
+            let body_tap_camera = (valid
+                && !e.shift
+                && !e.display_preview
+                && self.contacts.items.is_empty()
+                && matches!(owner, Owner::Navigation | Owner::Pointer | Owner::PencilCandidate)
+                && self.body_move_available())
+            .then_some(self.camera_epoch);
             // Any overlapping contact makes this a combined interaction, even
             // if the second contact ends before this finger releases.
             for contact in self.contacts.items.values_mut() {
                 contact.empty_tap_camera = None;
+                contact.body_tap_camera = None;
             }
             self.contacts.items.insert(
                 e.id,
@@ -1040,6 +1126,7 @@ impl Viewport {
                     revision: e.geometry_revision,
                     model_token: if valid { self.modelling.as_ref().map(|edit| edit.token) } else { None },
                     empty_tap_camera,
+                    body_tap_camera,
                 },
             );
             if owner == Owner::Navigation {
@@ -1066,6 +1153,7 @@ impl Viewport {
         let revision = c.revision;
         let model_token = c.model_token;
         let empty_tap_camera = c.empty_tap_camera;
+        let body_tap_camera = c.body_tap_camera;
         let distance = (point[0] - c.start[0]).hypot(point[1] - c.start[1]);
         // Selection has no drag action. Tolerate small Pencil lift motion and
         // retain the target touched down on, as sketch selection already does.
@@ -1100,7 +1188,8 @@ impl Viewport {
                 && (!e.display_preview || self.modelling.as_ref().is_some_and(|edit| edit.live_edge_picking() || edit.live_profile_picking()))
                 && matches!(e.source, InputSource::Pencil | InputSource::Indirect)
                 && self.modelling.as_ref().is_some_and(|edit| {
-                    edit.live_edge_picking() || edit.live_profile_picking() || edit.preview.is_none() && edit.last_preview.is_none()
+                    edit.operation != "solid.move"
+                        && (edit.live_edge_picking() || edit.live_profile_picking() || edit.preview.is_none() && edit.last_preview.is_none())
                 })
                 && self
                     .contacts
@@ -1135,6 +1224,22 @@ impl Viewport {
                 if self.contacts.fingers().is_empty() {
                     self.contacts.finish_navigation();
                 }
+            }
+            if e.body_move_tap
+                && e.phase == InputPhase::Ended
+                && !moved
+                && button == 0
+                && !e.consumed
+                && !e.shift
+                && !e.display_preview
+                && camera_current
+                && body_tap_camera == Some(self.camera_epoch)
+                && revision.is_some()
+                && revision == e.geometry_revision
+                && self.metrics.pixel(point).is_some()
+                && self.request_body_move(start, revision)
+            {
+                return Ok(true);
             }
             // A stationary primary tap on empty *displayed* space dismisses the
             // provisional form. Use body picking independent of the selection

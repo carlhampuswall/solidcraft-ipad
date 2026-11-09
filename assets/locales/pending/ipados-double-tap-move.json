@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.ipados.workspace.double_tap_body_move": "Double-tap a body to move it"
+  },
+  "ar": {
+    "ui.ipados.workspace.double_tap_body_move": "اضغط مرتين على جسم لنقله"
+  },
+  "de": {
+    "ui.ipados.workspace.double_tap_body_move": "Körper zum Verschieben doppelt antippen"
+  },
+  "he": {
+    "ui.ipados.workspace.double_tap_body_move": "הקשה כפולה על גוף כדי להזיז אותו"
+  },
+  "ja": {
+    "ui.ipados.workspace.double_tap_body_move": "ボディをダブルタップして移動"
+  },
+  "ko": {
+    "ui.ipados.workspace.double_tap_body_move": "바디를 두 번 탭하여 이동"
+  },
+  "vi": {
+    "ui.ipados.workspace.double_tap_body_move": "Chạm hai lần vào vật thể để di chuyển"
+  },
+  "zh": {
+    "ui.ipados.workspace.double_tap_body_move": "轻点两下实体以移动"
+  }
+}

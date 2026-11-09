@@ -13,6 +13,7 @@ mod feature_selection;
 mod input;
 mod modelling;
 mod modelling_profiles;
+mod move_handles;
 mod origin;
 mod picking;
 mod recovery;
@@ -26,7 +27,7 @@ mod viewport;
 mod workspace;
 
 pub use editing::{PreparedTool, RadiusHandle, ToolEvent, ToolOperation, ToolPhase, ToolWork};
-pub use input::{InputEvent, InputPhase, InputSource};
+pub use input::{BodyMoveRequest, InputEvent, InputPhase, InputSource};
 pub use modelling::{ModelEdit, PreparedModel};
 pub use picking::{PickFilter, PickScene, ViewportMetrics};
 pub use sketch_projection::SketchProjection;

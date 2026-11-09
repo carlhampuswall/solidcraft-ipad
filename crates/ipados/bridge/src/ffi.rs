@@ -13,7 +13,7 @@ use std::sync::{
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use solidcraft_ipados_session::{InputEvent, SceneSnapshot, ToolOperation, Viewport, ViewportMetrics};
+use solidcraft_ipados_session::{BodyMoveRequest, InputEvent, SceneSnapshot, ToolOperation, Viewport, ViewportMetrics};
 
 use crate::{AdapterError, SessionAdapter, renderer::NativeRenderer};
 
@@ -87,6 +87,7 @@ struct ModelRequest {
     rollback: Option<bool>,
     #[serde(default)]
     apply_on_tap_away: bool,
+    body_move_request: Option<BodyMoveRequest>,
     params: Option<Value>,
 }
 
@@ -334,7 +335,10 @@ impl Entry {
     /// Native modelling drafts use the same engine ownership and short acceptance
     /// lock as numeric editing. No speculative geometry enters the live session.
     fn model(&self, request: ModelRequest) -> Result<Value, AdapterError> {
-        let ModelRequest { action, token, operation, feature, rollback, apply_on_tap_away, params } = request;
+        let ModelRequest { action, token, operation, feature, rollback, apply_on_tap_away, body_move_request, params } = request;
+        if body_move_request.is_some() && (action != "begin" || operation.as_deref() != Some("solid.move") || feature.is_some() || params.is_some()) {
+            return Err(error("bad_params", "A body tap can only open Move on the picked body."));
+        }
         let mut action = action.as_str();
         let mut adapter = self.adapter.lock().map_err(|_| error("lock", "engine lock poisoned"))?;
         let mut valid = false;
@@ -354,6 +358,9 @@ impl Entry {
         } else if action == "begin" {
             let (selection, token) = {
                 let viewport = self.viewport.lock().map_err(|_| error("lock", "viewport lock poisoned"))?;
+                if body_move_request.as_ref().is_some_and(|request| !viewport.body_move_requested(request)) {
+                    return Err(error("stale_edit", "ui.ipados.workspace.invalidated"));
+                }
                 if (viewport.is_updating() && feature.is_none()) || viewport.numeric_active() || viewport.model_active() {
                     return Err(error("disabled", "ui.ipados.workspace.finish_edit"));
                 }
@@ -376,6 +383,7 @@ impl Entry {
             if self.closed.load(Ordering::Acquire)
                 || self.generation.load(Ordering::Acquire) != token
                 || viewport.selection() != selection
+                || body_move_request.as_ref().is_some_and(|request| !viewport.body_move_requested(request))
                 || (viewport.is_updating() && feature.is_none())
             {
                 return Err(error("stale_edit", "The modelling edit was cancelled or its inputs changed."));
@@ -389,6 +397,9 @@ impl Entry {
             if viewport_tap {
                 let params = params.as_ref().ok_or_else(|| error("bad_params", "Modelling parameters are required."))?;
                 action = if adapter.empty_extrusion_draft(&edit, params) { "cancel" } else { "commit" };
+            }
+            if action == "commit" && params.as_ref().is_some_and(|p| adapter.unchanged_body_move(&edit, p)) {
+                action = "cancel";
             }
             match action {
                 // Tool work has already published or rejected this depth. Reading

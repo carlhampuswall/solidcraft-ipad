@@ -289,6 +289,18 @@ struct SelectionToolTrigger<Selection: Equatable> {
     }
 }
 
+struct BodyMoveRequest: Decodable, Equatable {
+    static let preferenceKey = "SolidCraft.workspace.doubleTapBodyMove"
+    let sequence: UInt64
+    let document_id: String
+    let geometry_revision: UInt64
+    let body: String
+
+    var parameters: [String: Any] {
+        ["sequence": sequence, "document_id": document_id, "geometry_revision": geometry_revision, "body": body]
+    }
+}
+
 /// Only real body edges offer solid edge tools; sketch curves keep sketch tools.
 enum EdgeToolSelection {
     static let key = "SolidCraft.workspace.edgeToolsOnSelection"
@@ -1034,6 +1046,7 @@ struct InputSample: Encodable {
     let button: UInt8
     let scroll: Double
     var tap_count: UInt32 = 0
+    var body_move_tap = false
     var predicted = false
     var display_preview = false
     var sequence: UInt64 = 0

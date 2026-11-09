@@ -495,6 +495,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         }
         session.onCommandWillBegin = { [weak self] command in
             guard let self, !self.issuingHistoryPlaybackCommand, !command.hasPrefix("view.") else { return }
+            self.canvas.resetSelectionTapAction()
             self.featureHistory.cancelPlayback()
         }
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (controller: FoundationController, _: UITraitCollection) in
@@ -505,6 +506,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         }
         canvas.onResize = { [weak self] in self?.updateSurface() }
         canvas.connectedEdgeSelectionEnabled = UserDefaults.standard.object(forKey: "SolidCraft.workspace.connectedEdgeSelection") as? Bool ?? true
+        canvas.bodyMoveTapEnabled = UserDefaults.standard.object(forKey: BodyMoveRequest.preferenceKey) as? Bool ?? true
         canvas.historyGesturesEnabled = UserDefaults.standard.object(forKey: "SolidCraft.workspace.historyGestures") as? Bool ?? true
         canvas.onUndo = { [weak self] in
             guard let self, self.active, self.undoButton.isEnabled else { return }
@@ -575,6 +577,11 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             self.layoutModelValue()
         }
         session.onModelHandleSettled = { [weak self] token, error in self?.readHandleResult(token, error: error) }
+        session.onBodyMoveRequested = { [weak self] request in
+            guard let self, self.canvas.bodyMoveTapEnabled, let state = self.state, self.canOpenSelectionTool(state),
+                  state.document_id == request.document_id, state.geometry_revision == request.geometry_revision else { return }
+            self.beginModelling(operation: "solid.move", bodyMoveRequest: request)
+        }
         session.onModelApplyRequested = { [weak self] token in
             guard let self, self.modellingToken == token else { return }
             self.requestDraftApply(.viewportTap)
@@ -634,6 +641,8 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                     }
                 } else if ProcessInfo.processInfo.arguments.contains("--surface-handles-check") {
                     self.developmentCheckStarted = true; self.checkSurfaceHandlesOnDevice()
+                } else if ProcessInfo.processInfo.arguments.contains("--body-move-check") {
+                    self.developmentCheckStarted = true; self.checkBodyMoveOnDevice()
                 } else if ProcessInfo.processInfo.arguments.contains("--numeric-entry-check") {
                     self.developmentCheckStarted = true; self.checkNumericEntryOnDevice()
                 } else if ProcessInfo.processInfo.arguments.contains("--inline-dimension-check") {
@@ -980,21 +989,21 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         startGroupedInspectorCheckIfReady()
 #endif
         openActivatedHistoryFeature()
-        let idle = active && pending.isEmpty && !numericEditing && !modellingEditing &&
-            !planeChoosing && planeDraft == nil && value.sketch == nil && value.active_tool == "select" &&
-            !textEntryActive && presentedViewController == nil && !featureHistory.isScrubbing && !featureHistory.isPlaying
+        let idle = canOpenSelectionTool(value)
         if selectionExtrudeTrigger.update(document: value.document_id, revision: value.geometry_revision,
                                      selection: value.selection, enabled: true, idle: idle,
                                      source: { self.extrudeSelectionSource($0, respectingPreferences: true) }) {
-            beginModelling(operation: "solid.extrude", fromSelection: .extrude)
+            openAfterSelectionTap(value) { $0.beginModelling(operation: "solid.extrude", fromSelection: .extrude) }
         }
         if selectionEdgeTrigger.update(document: value.document_id, revision: value.geometry_revision,
                                        selection: value.selection, enabled: edgeToolsOnSelection, idle: idle,
                                        source: { self.edgeSelectionSource($0) }),
            EdgeToolSelection.operations.allSatisfy({ operation in value.modelling?.tools.contains { $0.id == operation } == true }) {
-            edgeSelectorContext = (value.document_id, value.geometry_revision)
-            inspectorOpen = true; browserOpen = false
-            rebuildInspector(); relayoutPanels()
+            openAfterSelectionTap(value) { controller in
+                controller.edgeSelectorContext = (value.document_id, value.geometry_revision)
+                controller.inspectorOpen = true; controller.browserOpen = false
+                controller.rebuildInspector(); controller.relayoutPanels()
+            }
         }
         if active, pending.isEmpty, !numericEditing, !modellingEditing, presentedViewController == nil,
            value.active_tool == "sketch.fillet", let fillet = value.sketch?.fillet {
@@ -1005,6 +1014,24 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
 
     private func edgeSelectionSource(_ entity: WorkspaceEntity) -> String? {
         EdgeToolSelection.source(type: entity.type, body: entity.body)
+    }
+
+    private func canOpenSelectionTool(_ value: WorkspaceState) -> Bool {
+        active && pending.isEmpty && !numericEditing && !modellingEditing &&
+            !planeChoosing && planeDraft == nil && value.sketch == nil && value.active_tool == "select" &&
+            !textEntryActive && presentedViewController == nil && !featureHistory.isScrubbing && !featureHistory.isPlaying
+    }
+
+    private func openAfterSelectionTap(_ source: WorkspaceState, action: @escaping (FoundationController) -> Void) {
+        guard canvas.bodyMoveTapEnabled, let type = source.selection.first?.type, type == "face" || type == "edge" else {
+            action(self); return
+        }
+        canvas.afterSingleSelectionTap { [weak self] in
+            guard let self, let current = self.state, self.canOpenSelectionTool(current),
+                  current.document_id == source.document_id, current.geometry_revision == source.geometry_revision,
+                  current.selection == source.selection else { return }
+            action(self)
+        }
     }
 
     private func rebuildEdgeSelector(_ context: WorkspaceState) {
@@ -2208,10 +2235,12 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         }
     }
 
-    private func beginModelling(operation: String? = nil, feature: UInt64? = nil, initialParams: [String: PresentationJSON]? = nil, fromSelection: AutomaticModellingSource? = nil) {
+    private func beginModelling(operation: String? = nil, feature: UInt64? = nil, initialParams: [String: PresentationJSON]? = nil,
+                                fromSelection: AutomaticModellingSource? = nil, bodyMoveRequest: BodyMoveRequest? = nil) {
         guard !numericEditing, !modellingEditing, let context = state else { return }
         historyActivation = nil
-        canvas.cancelInput(); modellingGeneration &+= 1; lastOperationFeedback = []
+        if bodyMoveRequest == nil { canvas.cancelInput() }
+        modellingGeneration &+= 1; lastOperationFeedback = []
         let expected = modellingGeneration
         edgeSelectorContext = nil
         modellingSelectionSource = fromSelection
@@ -2224,11 +2253,13 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             tuckExtrudeOptions && directHandles && compactChrome && compactInspector && compactToolControls
         draftAppliesOnTapAway = applySolidOnTapAway && feature == nil && operation?.hasPrefix("solid.") == true
         session.requestModelling(action: "begin", operation: operation, feature: feature, rollback: rollbackFeatureEditing,
-                                 applyOnTapAway: draftAppliesOnTapAway, params: params) { [weak self] result in
+                                 applyOnTapAway: draftAppliesOnTapAway, params: params, bodyMoveRequest: bodyMoveRequest) { [weak self] result in
             guard let self, self.modellingGeneration == expected else { return }
             self.modellingStarting = false
             switch result {
-            case .failure(let error): self.clearModelling(); self.showFailure(error)
+            case .failure(let error):
+                self.clearModelling()
+                if bodyMoveRequest == nil || error.code != "stale_edit" { self.showFailure(error) }
             case .success(let model):
                 guard let token = model.token else {
                     self.clearModelling(); self.showFailure(BridgeError(code: "stale_edit", message: WorkspaceStyle.text("invalidated"))); return
@@ -2266,7 +2297,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                 form.onContextChange = { [weak self] params in self?.refreshModellingContext(params, submitAfter: .preview) }
                 form.onInlineChoice = { [weak self] params in self?.refreshModellingContext(params, submitAfter: .preview) }
                 form.onApply = { [weak self] params in
-                    if self?.draftAppliesOnTapAway == true { self?.requestDraftApply() }
+                    if self?.draftAppliesOnTapAway == true || operation == "solid.move" { self?.requestDraftApply() }
                     else { self?.evaluateModelling(params, submission: .commit) }
                 }
                 form.onCancel = { [weak self] in self?.cancelModelling() }
@@ -2317,7 +2348,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                 }
                 self.inspectorOpen = form.extrusionBar == nil; self.browserOpen = false; self.failure = nil
                 self.relayoutPanels()
-                if !ModellingFormPresentation.needsExtrusionDistance(form.params) { self.scheduleModellingPreview() }
+                if operation != "solid.move" && !ModellingFormPresentation.needsExtrusionDistance(form.params) { self.scheduleModellingPreview() }
 #if DEBUG
                 if ProcessInfo.processInfo.arguments.contains("--auto-face-extrude-check"),
                    operation == "solid.extrude", feature == nil {
@@ -2361,7 +2392,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     }
 
     private func requestDraftApply(_ submission: ModellingSubmission = .commit) {
-        guard draftAppliesOnTapAway, let form = modellingInspector, !modellingCommitting else { return }
+        guard let form = modellingInspector, draftAppliesOnTapAway || form.operation == "solid.move", !modellingCommitting else { return }
         form.endEditing(true)
         pendingDraftApply = submission
         drainDraftApply()
@@ -4113,7 +4144,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         let cancelTitle = planeChoosing || planeDraft != nil ? WorkspaceStyle.text("cancel") : SketchText.text("cancel_segment")
         cancelToolButton.updateTitle(cancelTitle)
         table.allowsSelection = !numericEditing && !modellingCommitting && pending.isEmpty
-        let modal = sketchInput?.projection == nil && layout?.compact == true && (browserOpen || inspectorOpen)
+        let modal = layout?.compact == true && compactPanelBlocksCanvas
         let textBlocksViewport = textEntryActive && !((cancelToolsOnDismiss || draftAppliesOnTapAway) && modellingEditing)
         canvas.isUserInteractionEnabled = !numericEditing && WorkspaceFocusPolicy.viewportInputEnabled(modalPresented: modal, textEntryActive: textBlocksViewport)
         canvas.accessibilityElementsHidden = modal || numericEditing
@@ -4194,11 +4225,12 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         }
         // New native-supported operations remain reachable in this overflow
         // group and inherit their registry icon without another native mapping.
+        let modifyTools: Set<String> = ["solid.fillet", "solid.chamfer", "solid.shell", "solid.hole", "solid.combine", "solid.move", "solid.offset_face"]
         modellingButton.menu = UIMenu(children: modelActions {
             !compactChrome || !$0.hasPrefix("parameters.") && !$0.hasPrefix("solid.pattern.") &&
-                !["solid.fillet", "solid.chamfer", "solid.shell", "solid.hole", "solid.combine", "solid.mirror", "solid.offset_face"].contains($0)
+                $0 != "solid.mirror" && !modifyTools.contains($0)
         })
-        modifyButton.menu = UIMenu(children: modelActions { ["solid.fillet", "solid.chamfer", "solid.shell", "solid.hole", "solid.combine", "solid.offset_face"].contains($0) })
+        modifyButton.menu = UIMenu(children: modelActions { modifyTools.contains($0) })
         patternButton.menu = UIMenu(children: modelActions { $0.hasPrefix("solid.pattern.") || $0 == "solid.mirror" })
         modifyButton.showsMenuAsPrimaryAction = true; patternButton.showsMenuAsPrimaryAction = true
         modellingButton.showsMenuAsPrimaryAction = true
@@ -4248,6 +4280,13 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             self.canvas.cancelInput()
             self.canvas.connectedEdgeSelectionEnabled.toggle()
             UserDefaults.standard.set(self.canvas.connectedEdgeSelectionEnabled, forKey: "SolidCraft.workspace.connectedEdgeSelection")
+            self.rebuildMenus()
+        }
+        let bodyMove = UIAction(title: WorkspaceStyle.text("double_tap_body_move"), state: canvas.bodyMoveTapEnabled ? .on : .off) { [weak self] _ in
+            guard let self else { return }
+            self.canvas.cancelInput()
+            self.canvas.bodyMoveTapEnabled.toggle()
+            UserDefaults.standard.set(self.canvas.bodyMoveTapEnabled, forKey: BodyMoveRequest.preferenceKey)
             self.rebuildMenus()
         }
         let historyGestures = UIAction(title: WorkspaceStyle.text("history_gestures"), state: canvas.historyGesturesEnabled ? .on : .off) { [weak self] _ in
@@ -4360,7 +4399,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             .appearance: [UIMenu(title: NativeText.value("ui.ipados.settings.theme"), children: appearances)],
             .workspace: [toolLabels],
             .navigation: [historyGestures, rotationSnap],
-            .selection: [UIMenu(title: WorkspaceStyle.text("filter"), children: filters), multiple, connectedEdges, edgeLength, edgeDiameter],
+            .selection: [UIMenu(title: WorkspaceStyle.text("filter"), children: filters), multiple, bodyMove, connectedEdges, edgeLength, edgeDiameter],
             .modelling: [dragResolution, automaticCut, cutterOutline, automaticDepth, acceptOnTap, faceExtrude, sketchExtrude, edgeTools],
             .sketching: [], .projects: []
         ]
@@ -4722,6 +4761,10 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         inspectorScroll.scrollRectToVisible(field.convert(field.bounds, to: inspectorScroll).insetBy(dx: 0, dy: -16), animated: false)
     }
 
+    private var compactPanelBlocksCanvas: Bool {
+        sketchInput?.projection == nil && (browserOpen || inspectorOpen && modellingInspector?.operation != "solid.move")
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         workspace.frame = view.bounds
@@ -4848,7 +4891,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         if let frame = resolved.browser { browserPanel.frame = frame }
         if let frame = resolved.inspector { inspectorPanel.frame = frame }
         scrim.frame = CGRect(x: 0, y: resolved.rail.minY, width: workspace.bounds.width, height: resolved.canvas.height)
-        scrim.isHidden = sketchInput?.projection != nil || !compact || resolved.browser == nil && resolved.inspector == nil
+        scrim.isHidden = !compact || !compactPanelBlocksCanvas || resolved.browser == nil && resolved.inspector == nil
         browserPanel.layoutIfNeeded(); inspectorPanel.layoutIfNeeded()
         let browserBounds = browserPanel.content.bounds
         let searchHeight = browserSearchOpen ? min(browserBounds.height, browserSearchBar.systemLayoutSizeFitting(
@@ -4858,7 +4901,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         table.frame = CGRect(x: 0, y: searchHeight, width: browserBounds.width, height: max(0, browserBounds.height - searchHeight))
         inspectorScroll.frame = inspectorPanel.content.bounds
         browserPanel.accessibilityViewIsModal = compact && browserOpen
-        inspectorPanel.accessibilityViewIsModal = sketchInput?.projection == nil && compact && inspectorOpen
+        inspectorPanel.accessibilityViewIsModal = compactPanelBlocksCanvas && compact && inspectorOpen
         let modelControls: [UIView] = [modellingInspector?.resultButton, modelValueButton, endpointActions].compactMap { $0 }
         workspace.accessibilityElements = resolved.floating ? [top, browserButton, contextualRail == nil ? railScroll : extrusionRailScroll, browserPanel, navigationScroll, inspectorPanel] + modelControls + [canvas, historyActions, settingsButton, featureHistory, status] : [top, railScroll, browserPanel, modelValueButton, endpointActions, canvas, inspectorPanel, featureHistory, status]
         updateAvailability()
@@ -4907,6 +4950,102 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
 /// Opt-in device evidence driver. It uses the ordinary controller forms and their
 /// Preview/Apply/Cancel callbacks. It never synthesizes a hardware Pencil event.
 private extension FoundationController {
+    func checkBodyMoveOnDevice() {
+        guard let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let run = ProcessInfo.processInfo.arguments.first { $0.hasPrefix("--body-move-run=") } ?? ""
+        let original = "Move block"
+        var captures: [String] = []
+        var finished = false
+        var translation = ""
+        var stage = "setup"
+        func finish(_ problem: String? = nil) {
+            guard !finished else { return }
+            finished = true
+            let report: [String: Any] = ["passed": problem == nil, "failure": problem ?? "", "stage": stage, "run_id": run,
+                "candidate": Bundle.main.object(forInfoDictionaryKey: "SolidCraftCandidate") as? String ?? "",
+                "translation_x": translation, "screenshots": captures, "library_project_untouched": session.currentProject == nil]
+            do { try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys, .prettyPrinted])
+                .write(to: directory.appendingPathComponent("body-move-check.json"), options: .atomic) }
+            catch { NSLog("Body move report failed: %@", String(describing: error)) }
+            NSLog("Body move check %@", String(describing: report))
+        }
+        func capture(_ name: String) {
+            view.layoutIfNeeded()
+            let surface: UIView = view.window ?? view
+            let image = UIGraphicsImageRenderer(bounds: surface.bounds).image { _ in surface.drawHierarchy(in: surface.bounds, afterScreenUpdates: true) }
+            guard let png = image.pngData() else { finish("PNG encoding failed"); return }
+            let file = "body-move-" + name + ".png"
+            do { try png.write(to: directory.appendingPathComponent(file), options: .atomic); captures.append(file) }
+            catch { finish(error.localizedDescription) }
+        }
+        func wait(_ label: String, until ready: @escaping () -> Bool, then next: @escaping () -> Void) {
+            guard !finished else { return }
+            stage = label
+            if ready() { next() }
+            else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { wait(label, until: ready, then: next) } }
+        }
+        func control(_ id: String, in root: UIView) -> UIControl? {
+            if root.accessibilityIdentifier == id { return root as? UIControl }
+            return root.subviews.lazy.compactMap { control(id, in: $0) }.first
+        }
+        func bodyNames() -> [String] { state?.rows.filter { $0.kind == "body" }.compactMap { $0.entity?.name } ?? [] }
+        func apply(_ form: ModellingInspector) {
+            guard let button = control("workspace-model-apply", in: form.footer), button.isEnabled else { finish("Apply unavailable"); return }
+            capture("copy")
+            button.sendActions(for: .touchUpInside)
+            wait("Apply copied body", until: { !self.modellingEditing && bodyNames().count == 2 && bodyNames().contains(original) &&
+                self.state?.modelling?.timeline.count == 2 && !self.canvas.displayingPreview }) {
+                capture("applied")
+                self.undoButton.sendActions(for: .touchUpInside)
+                wait("Undo copied body", until: { bodyNames() == [original] && self.state?.modelling?.timeline.count == 1 }) { finish() }
+            }
+        }
+        func drag(_ form: ModellingInspector) {
+            session.developmentGesture(.dragMoveX, source: .finger) { result in
+                if case .failure(let error) = result { finish(error.description); return }
+                wait("X handle preview", until: {
+                    guard case .string(let x) = form.params["translate_x"], x != "0 mm",
+                          form.params["translate_y"] == .string("0 mm"), form.params["translate_z"] == .string("0 mm") else { return false }
+                    translation = x
+                    return self.canvas.displayingPreview && form.handleEntryEnabled && !self.session.toolActivityInFlight
+                }) { apply(form) }
+            }
+        }
+        func exercise() {
+            session.developmentGesture(.doubleTapBody([10, 10, 20]), source: .indirect) { result in
+                if case .failure(let error) = result { finish(error.description); return }
+                wait("Selected body and Move inspector", until: {
+                    self.modellingInspector?.operation == "solid.move" && self.modellingInspector?.handleEntryEnabled == true &&
+                        self.state?.selection.count == 1 && self.state?.selection.first?.name == original
+                }) {
+                    guard let form = self.modellingInspector, let toggle = control("workspace-model-field-copy", in: form) as? UISwitch,
+                          !toggle.isOn, form.params["body"] == .string(original), self.scrim.isHidden,
+                          self.canvas.isUserInteractionEnabled else { finish("Copy, body selection or canvas access incorrect"); return }
+                    capture("selected")
+                    toggle.setOn(true, animated: false); toggle.sendActions(for: .valueChanged)
+                    wait("Create copy preview", until: { form.params["copy"] == .bool(true) && form.handleEntryEnabled && self.canvas.displayingPreview }) { drag(form) }
+                }
+            }
+        }
+        guard session.currentProject == nil else { finish("Expected a disposable fixture"); return }
+        canvas.bodyMoveTapEnabled = true; compactInspector = true; compactToolControls = true
+        let commands: [(String, [String: Any])] = [("file.new", [:]),
+            ("solid.box", ["length": 20, "width": 20, "height": 20, "body_name": original]),
+            ("select.filter", ["filter": "auto"]), ("view.tool_handles", ["enabled": true]),
+            ("view.isometric", [:]), ("view.fit", [:])]
+        func prepare(_ index: Int) {
+            guard index < commands.count else {
+                wait("Fixture display", until: { self.canvas.geometryRevision == self.state?.geometry_revision && bodyNames() == [original] }) { exercise() }
+                return
+            }
+            session.command(commands[index].0, params: commands[index].1) { result in
+                switch result { case .success: prepare(index + 1); case .failure(let error): finish(error.description) }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 50) { if !finished { finish("Timed out during " + stage) } }
+        prepare(0)
+    }
+
     /// Production forms, numeric controls and native input mailbox on a disposable document.
     func checkSurfaceHandlesOnDevice() {
         guard let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }

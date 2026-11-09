@@ -251,6 +251,8 @@ final class NativeSession {
     var onModelDismissed: ((UInt64) -> Void)?
     var onModelApplyRequested: ((UInt64) -> Void)?
     private var lastModelApplyRequest: [UInt64]?
+    var onBodyMoveRequested: ((BodyMoveRequest) -> Void)?
+    private var lastBodyMoveRequest: BodyMoveRequest?
     private let engine = DispatchQueue(label: "SolidCraft.engine", qos: .userInitiated, autoreleaseFrequency: .workItem)
     private let display = DispatchQueue(label: "SolidCraft.viewport", qos: .userInteractive, autoreleaseFrequency: .workItem)
     private let state = BridgeState()
@@ -798,7 +800,7 @@ final class NativeSession {
 
     func requestModelling(action: String, token: UInt64? = nil, operation: String? = nil, feature: UInt64? = nil,
                           rollback: Bool? = nil, applyOnTapAway: Bool = false,
-                          params: [String: PresentationJSON]? = nil,
+                          params: [String: PresentationJSON]? = nil, bodyMoveRequest: BodyMoveRequest? = nil,
                           completion: @escaping (Result<ModellingState, BridgeError>) -> Void) {
         guard alive, let ticket = lifecycle.ticket else { return }
         if action == "begin" || action == "cancel" { modellingGeneration &+= 1 }
@@ -809,6 +811,7 @@ final class NativeSession {
         if let feature { request["feature"] = feature }
         if let rollback { request["rollback"] = rollback }
         if applyOnTapAway { request["apply_on_tap_away"] = true }
+        if let bodyMoveRequest { request["body_move_request"] = bodyMoveRequest.parameters }
         if let params { request["params"] = params.mapValues(\.value) }
         do {
             let data = try JSONSerialization.data(withJSONObject: request)
@@ -840,6 +843,10 @@ final class NativeSession {
 
     private func observeWorkspaceContext(_ viewport: BridgeState.ViewportReport) {
         if let view = viewport.viewPresentation { onViewPresentation?(view) }
+        if let request = viewport.input?.requested_body_move, request != lastBodyMoveRequest {
+            lastBodyMoveRequest = request
+            onBodyMoveRequested?(request)
+        }
         if let request = viewport.input?.requested_model_apply, request.count == 2, request != lastModelApplyRequest {
             lastModelApplyRequest = request
             onModelApplyRequested?(request[0])
@@ -1315,6 +1322,17 @@ final class NativeSession {
     /// World points belong to the disposable fixture, never a user's design.
     func developmentSurfaceDrag(from start: [Double], to end: [Double], source: InputSample.Source,
                                 pauseAndReverse: Bool = false, completion: @escaping (Result<Void, BridgeError>) -> Void) {
+        developmentGesture(.drag(start, end), source: source, pauseAndReverse: pauseAndReverse, completion: completion)
+    }
+
+    enum DevelopmentGesture {
+        case drag([Double], [Double])
+        case doubleTapBody([Double])
+        case dragMoveX
+    }
+
+    func developmentGesture(_ gesture: DevelopmentGesture, source: InputSample.Source,
+                            pauseAndReverse: Bool = false, completion: @escaping (Result<Void, BridgeError>) -> Void) {
         guard alive, let ticket = lifecycle.ticket else {
             completion(.failure(BridgeError(code: "surface_check", message: "Viewport inactive"))); return
         }
@@ -1332,18 +1350,36 @@ final class NativeSession {
                     }
                     return point
                 }
-                let first = try project(start), last = try project(end)
+                let first: [Double], last: [Double]
+                switch gesture {
+                case .drag(let start, let end):
+                    first = try project(start); last = try project(end)
+                case .doubleTapBody(let world):
+                    first = try project(world); last = first
+                case .dragMoveX:
+                    guard let center = report.move_handles?["center"], let x = report.move_handles?["x"],
+                          center.count == 2, x.count == 2, hypot(x[0] - center[0], x[1] - center[1]) > 5 else {
+                        throw BridgeError(code: "body_move_check", message: "Missing X arrow")
+                    }
+                    first = x
+                    last = zip(x, center).map { $0 + ($0 - $1) * 0.75 }
+                }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.alive, lifecycle.accepts(ticket) else { return }
-                    func send(_ phase: InputSample.Phase, fraction: Double) {
+                    func send(_ phase: InputSample.Phase, fraction: Double, tap: UInt32 = 0) {
                         let point = zip(first, last).map { $0 + ($1 - $0) * fraction }
-                        var sample = InputSample(source: source, phase: phase, id: 9400,
+                        var sample = InputSample(source: source, phase: phase, id: 9400 + UInt64(tap),
                             x_points: point[0], y_points: point[1], x_pixels: point[0] * metrics.scale, y_pixels: point[1] * metrics.scale,
                             scale: metrics.scale, timestamp: ProcessInfo.processInfo.systemUptime,
                             pressure: nil, altitude: nil, geometry_revision: report.geometry_revision, consumed: false, shift: false, button: 0, scroll: 0)
                         sample.viewport_epoch = report.viewport_epoch; sample.camera_epoch = report.camera_epoch
                         sample.document_id = report.document_id; sample.display_preview = report.preview == true
+                        sample.tap_count = tap; sample.body_move_tap = tap == 2
                         self.record(sample)
+                    }
+                    if case .doubleTapBody = gesture {
+                        for tap in 1...UInt32(2) { send(.began, fraction: 0, tap: tap); send(.ended, fraction: 0, tap: tap) }
+                        completion(.success(())); return
                     }
                     send(.began, fraction: 0)
                     guard pauseAndReverse else {
@@ -1992,7 +2028,14 @@ private final class BridgeState {
     }
     struct ViewportReport: Decodable {
         typealias Entity = WorkspaceEntity
-        struct Input: Decodable { let tool: String; let edit: String?; let sketch: SketchInputPresentation?; let dismissed_model_token: UInt64?; let requested_model_apply: [UInt64]? }
+        struct Input: Decodable {
+            let tool: String
+            let edit: String?
+            let sketch: SketchInputPresentation?
+            let dismissed_model_token: UInt64?
+            let requested_model_apply: [UInt64]?
+            let requested_body_move: BodyMoveRequest?
+        }
         let input: Input?
         let annotations: [SketchAnnotationPresentation]?
         let constraint_indicators: [SketchConstraintIndicator]?
@@ -2006,6 +2049,9 @@ private final class BridgeState {
             return ViewControlsPresentation(origin: origin, grid: grid, planar: planar, camera: camera)
         }
         let model_value: ModelValuePresentation?
+        #if DEBUG
+        let move_handles: [String: [Double]]?
+        #endif
         let selection: [Entity]
         let hover: Entity?
         let geometry_revision: UInt64?

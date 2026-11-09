@@ -212,6 +212,40 @@ fn project_save_preserves_numeric_preview_and_replacement_publishes_only_complet
 }
 
 #[test]
+fn body_move_request_opens_once_for_its_original_pick() {
+    let _serial = isolated_registry();
+    let id = sc_session_create();
+    engine_command(id, "solid.box", json!({"length":40,"width":30,"height":10,"body_name":"Stock"}));
+    view_request(id, json!({"kind":"viewport","metrics":{"width_points":800,"height_points":600,"scale":1}}));
+    view_request(id, json!({"kind":"command","command":"view.top","params":{}}));
+    let tap = || {
+        let p = view_request(id, json!({"kind":"command","command":"view.project","params":{"point":[20,15,10]}}))["result"].clone();
+        let events = ["began", "ended"].map(|phase| {
+            json!({"source":"indirect","phase":phase,"id":1,"body_move_tap":true,
+            "x_points":p["points"][0],"y_points":p["points"][1],"x_pixels":p["pixels"][0],"y_pixels":p["pixels"][1],
+            "scale":1,"timestamp":1,"geometry_revision":p["geometry_revision"]})
+        });
+        let result = view_request(id, json!({"kind":"input_batch","events":events}));
+        assert_eq!(result["result"]["selection"], json!([{"type":"body","name":"Stock"}]));
+        result["result"]["input"]["requested_body_move"].clone()
+    };
+    let begin = |ticket| request(id, &json!({"kind":"model","action":"begin","operation":"solid.move","body_move_request":ticket}).to_string());
+    let first = tap();
+    view_request(id, json!({"kind":"command","command":"input.cancel","params":{}}));
+    assert_eq!(begin(&first), -1);
+    let second = tap();
+    assert_eq!(begin(&first), -1, "even reselecting the same body requires its new request");
+    assert_eq!(begin(&second), 0, "{}", response(id));
+    let draft = response(id)["result"].clone();
+    assert_eq!(draft["params"]["body"], "Stock");
+    assert_eq!(draft["params"]["copy"], false);
+    assert_eq!(request(id, &json!({"kind":"model","action":"commit","token":draft["token"],"params":draft["params"]}).to_string()), 0);
+    assert_eq!(response(id)["result"]["committed"], false, "just selecting a body adds no Move feature");
+    assert_eq!(begin(&second), -1, "a completed handoff cannot reopen a closed inspector");
+    assert_eq!(sc_session_destroy(id), 0);
+}
+
+#[test]
 fn finished_profile_pencil_selection_reaches_modelling_and_the_drawn_highlight_lane() {
     let _serial = isolated_registry();
     let id = sc_session_create();

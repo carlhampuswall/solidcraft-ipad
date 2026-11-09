@@ -63,8 +63,20 @@ native adapter and captures the shared GPU output: 88° → 90°, 43° → 45° 
 −2° → 0°, alongside the free 88° setting. This is macOS render evidence;
 physical finger delivery on iPad remains a separate check.
 
-Double-click a solid edge or double-tap a sketch curve with Pencil or a primary
-pointer to select all edges connected through their endpoints. Sketch curves also
+In Select, double-click a body with the primary pointer or double-tap it with a
+finger or Pencil to select that body and open Move/Copy. A face, edge or vertex
+hit identifies its owning body. Drag the coloured X, Y or Z arrow at the body
+to translate it, or enter the three distances in the inspector. When an axis
+points towards the camera, its handle is a ring at the centre. Drag the ring
+upward for positive travel. Switch on **Create copy** to keep the original in
+place and move a copy. Apply saves the move or copy in one undo step. Cancel
+discards the preview.
+
+Turn off **Settings → Selection → Double-tap a body to move it** to restore the earlier solid
+double-click behaviour (`SolidCraft.workspace.doubleTapBodyMove`). With Move
+disabled, double-clicking a solid edge can select its connected edges.
+Double-tap a sketch curve with Pencil or a primary pointer to select all sketch
+curves connected through their endpoints. Sketch curves also
 support direct finger double-taps when direct handles are enabled. Corners and
 branches at shared endpoints are included; T-junctions touching only a curve's
 middle, crossings, centres and spline control points are excluded. Connectivity
@@ -73,8 +85,8 @@ the selection instead of toggling off the first edge; Multiple retains unrelated
 picks, while single selection replaces them with the connected group. Groups over
 the existing 1,024-item selection limit are refused without a partial selection.
 
-Disable **Tools → Double-click connected edges** to restore ordinary per-tap
-selection (`SolidCraft.workspace.connectedEdgeSelection`). UIKit forwards its
+Disable **Settings → Selection → Double-click connected edges** to turn off chain selection
+(`SolidCraft.workspace.connectedEdgeSelection`). UIKit forwards its
 `tapCount` as optional `input` field `tap_count`; only a value of 2 expands a
 selection. Omitted/zero counts preserve existing replay behaviour. Normal drag,
 consumed/stale input, modelling forms, dimensions and active sketch tools retain

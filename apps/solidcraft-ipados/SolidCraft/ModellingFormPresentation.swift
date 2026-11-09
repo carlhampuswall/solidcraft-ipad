@@ -26,6 +26,7 @@ enum ModellingFormPresentation {
     static func placement<Workspace>(_ field: ModellingResponse<Workspace>.Field, operation: String?,
                                      params: [String: PresentationJSON]) -> ControlPlacement {
         if !visibleField(field.key, operation: operation, params: params) { return .hidden }
+        if operation == "solid.move" { return .primary }
         if usesThreadControls(operation: operation, params: params) {
             if ["modeled", "extent"].contains(field.key) { return .primary }
         }

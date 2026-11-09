@@ -1261,6 +1261,8 @@ struct WorkspaceChecks {
             ("bodies", "references", "solid.pattern.circular", ["source_mode": .string("features")], .additional),
             ("name", "text", "component.rename", [:], .primary),
             ("name", "text", "parameters.add", [:], .primary),
+            ("copy", "choice", "solid.move", ["copy": .bool(false)], .primary),
+            ("body", "choice", "solid.move", ["body": .string("Block")], .primary),
             ("name", "reference", "parameters.change", ["name": .string("length")], .primary),
             ("name", "text", "solid.box", [:], .additional)
         ] {
