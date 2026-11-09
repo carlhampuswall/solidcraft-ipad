@@ -1666,7 +1666,7 @@ fn history_feature_selection_highlights_visible_sketches_construction_and_exact_
 
     let (mut adapter, _, arm) = assembly_pair();
     let world = adapter.session.world_state().unwrap();
-    let placements = adapter.assembly_body_paths().unwrap();
+    let placements = SessionAdapter::assembly_body_paths(&adapter.assembly_placements().unwrap());
     let body = world.bodies.iter().find(|b| placements.get(&b.name) == Some(&vec![arm])).unwrap();
     let feature = body.feature;
     let name = body.name.clone();

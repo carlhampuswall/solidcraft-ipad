@@ -352,6 +352,7 @@ impl SessionAdapter {
         if !volume_mm3.is_finite() {
             return Err(error("invalid_geometry", "non-finite scene volume"));
         }
+        let placements = self.assembly_placements()?;
         Ok(Arc::new(SceneSnapshot {
             instances: world
                 .bodies
@@ -362,8 +363,8 @@ impl SessionAdapter {
                     NativeMeshInstance { body: b.name.clone(), mesh, transform }
                 })
                 .collect(),
-            occurrence_paths: self.assembly_body_paths()?,
-            occurrences: self.assembly_placements()?.into_iter().map(|p| p.path).collect(),
+            occurrence_paths: Self::assembly_body_paths(&placements),
+            occurrences: placements.into_iter().map(|p| p.path).collect(),
             joint_frames: self
                 .session
                 .doc

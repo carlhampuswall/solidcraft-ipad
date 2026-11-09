@@ -16,7 +16,7 @@ Keep subsequent work on the shared `develop` checkout.
 | Development tooling, build integration and assets | Task protocol checked. Resource generation and build integration pending. |
 | Project library, references and browser | Pending |
 | Native workspace, input, session lifecycle and presentation | Pending |
-| Rust session, bridge, renderer and native ABI | Pending |
+| Rust session, bridge, renderer and native ABI | Assembly traversal checked. History, lifecycle and reference polling pending. |
 | Fork edits to shared crates and dependency integration | Pending |
 
 Compare the tag to the integrated upstream parent. For vendored solidcore,
@@ -31,3 +31,10 @@ an explicit request for engine tests. A failing CLI regression reproduced this
 with a fake Cargo. The helper now accepts a targeted check for that path and
 still runs its built-in checks for other paths in the batch. All 19 protocol
 tests passed, including explicit full CI, cache reuse and iPad reservation.
+
+### Assembly browsing
+
+Building an occurrence row and resolving a joint endpoint repeatedly walked
+the same assembly. The adapter now shares the validated placement list across
+browser construction, scene construction and lookups within each operation.
+All 24 assembly-filtered session tests passed.

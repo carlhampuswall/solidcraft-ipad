@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use solidcraft_engine::{
     Session,
     doc::{FeatureKind, PatternKind},
+    occurrences::OccurrencePlacement,
     view,
 };
 
@@ -42,9 +43,8 @@ fn folder_row(scope: &Scope, folder: &str, group: Option<&solidcraft_engine::doc
 }
 
 impl SessionAdapter {
-    pub(crate) fn organise_browser(&self, rows: &mut Vec<Value>) {
+    pub(crate) fn organise_browser(&self, rows: &mut Vec<Value>, placements: &[OccurrencePlacement]) {
         let session = &self.session;
-        let placements = self.assembly_placements().unwrap_or_default();
         let component_scope = |component| {
             let path = if component == 0 {
                 Vec::new()
@@ -64,7 +64,7 @@ impl SessionAdapter {
             }
         };
         let mut body_context = BTreeMap::new();
-        for p in &placements {
+        for p in placements {
             let scope = Scope {
                 parent: crate::assembly::path_id(&p.path),
                 component: p.component,

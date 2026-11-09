@@ -70,11 +70,16 @@ impl SessionAdapter {
             }
         }
     }
-    pub(crate) fn assembly_browser(&self) -> Result<(Vec<Value>, Value), AdapterError> {
-        let placements = self.assembly_placements()?;
+    pub(crate) fn assembly_browser(&self, placements: &[OccurrencePlacement]) -> Result<(Vec<Value>, Value), AdapterError> {
+        // A nested definition appears once for each placement of its parent.
+        // Resolve scope and unique joint endpoints from this same validated tree.
+        let mut paths: BTreeMap<u64, Vec<&[u64]>> = BTreeMap::new();
+        for placement in placements {
+            paths.entry(placement.occurrence).or_default().push(&placement.path);
+        }
         let mut rows = Vec::new();
-        for placement in &placements {
-            let scope = self.session.occurrence_scope_count(&placement.path)?;
+        for placement in placements {
+            let scope = paths.get(&placement.occurrence).map_or(0, Vec::len);
             let context = json!({"occurrence":placement.occurrence,"component":placement.component,"path":placement.path});
             let action = |label: &str, operation: &str, params: Value| json!({"label":format!("ui.ipados.assembly.{label}"),"operation":operation,"params":params});
             let mut actions = vec![
@@ -124,11 +129,8 @@ impl SessionAdapter {
                 .into_iter()
                 .filter_map(|side| joint[side]["occurrence"].as_u64())
                 .filter_map(|id| {
-                    placements
-                        .iter()
-                        .filter(|p| self.session.occurrence_id_scope_count(p.occurrence).is_ok_and(|n| n == 1))
-                        .find(|p| p.occurrence == id)
-                        .map(|p| json!(Sel::Occurrence { path: p.path.clone() }))
+                    let [path] = paths.get(&id)?.as_slice() else { return None };
+                    Some(json!(Sel::Occurrence { path: path.to_vec() }))
                 })
                 .collect();
             if !endpoint_paths.is_empty() {
@@ -181,8 +183,8 @@ impl SessionAdapter {
         }
         Ok(result)
     }
-    pub(crate) fn assembly_body_paths(&self) -> Result<BTreeMap<String, Vec<u64>>, AdapterError> {
-        Ok(self.assembly_placements()?.into_iter().flat_map(|p| p.bodies.into_iter().map(move |b| (b.world, p.path.clone()))).collect())
+    pub(crate) fn assembly_body_paths(placements: &[OccurrencePlacement]) -> BTreeMap<String, Vec<u64>> {
+        placements.iter().flat_map(|p| p.bodies.iter().map(move |b| (b.world.clone(), p.path.clone()))).collect()
     }
     pub(crate) fn assembly_form(&self, edit: &mut ModelEdit, selection: &[Sel]) -> Result<(), AdapterError> {
         let placements = self.assembly_placements()?;

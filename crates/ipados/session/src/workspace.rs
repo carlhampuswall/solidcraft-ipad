@@ -96,7 +96,9 @@ impl SessionAdapter {
             }
             // World-state owners are authoritative, including occurrence placements;
             // never infer body ownership by parsing feature or body names.
-            let paths = self.assembly_body_paths().unwrap_or_default();
+            let placements = self.assembly_placements();
+            let listed = placements.as_deref().unwrap_or_default();
+            let paths = Self::assembly_body_paths(listed);
             let world = match self.session.world_state() {
                 Ok(world) => world,
                 Err(failure) => return json!({"error":AdapterError::from(failure)}),
@@ -121,16 +123,20 @@ impl SessionAdapter {
                     row["assembly"] = json!({"component":component,"active":self.session.active_component==component,"actions":if component==0{vec![json!({"label":"ui.ipados.assembly.root","command":"component.activate","params":{"component":0}})]}else{vec![json!({"label":"ui.ipados.assembly.rename","operation":"component.rename","params":{"component":component,"name":row["label"]}})]}});
                 }
             }
-            let assembly = match self.assembly_browser() {
+            let browser = match &placements {
+                Ok(placements) => self.assembly_browser(placements).map_err(|failure| failure.message),
+                Err(failure) => Err(failure.message.clone()),
+            };
+            let assembly = match browser {
                 Ok((mut assembly_rows, state)) => {
                     rows.append(&mut assembly_rows);
                     state
                 }
                 Err(failure) => {
-                    json!({"diagnostics":[failure.message],"active_component":self.session.active_component,"active_name":self.session.doc.name,"active_path":[],"tools":[],"actions":[]})
+                    json!({"diagnostics":[failure],"active_component":self.session.active_component,"active_name":self.session.doc.name,"active_path":[],"tools":[],"actions":[]})
                 }
             };
-            self.organise_browser(&mut rows);
+            self.organise_browser(&mut rows, listed);
             self.workspace_cache =
                 Some(WorkspaceCache { revision: self.geometry_revision, document_id: self.session.document_id.clone(), rows, assembly });
         }

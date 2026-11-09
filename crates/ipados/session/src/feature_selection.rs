@@ -27,6 +27,7 @@ impl SessionAdapter {
             return selected;
         }
         let world = self.session.world_state().ok();
+        let paths = std::cell::OnceCell::new();
         for item in selection {
             let body_name = match item {
                 Sel::Body { name } => Some(name),
@@ -76,7 +77,8 @@ impl SessionAdapter {
                 }
                 Sel::Occurrence { path } => {
                     if !path.is_empty()
-                        && let Ok(paths) = self.assembly_body_paths()
+                        && let Some(paths) =
+                            paths.get_or_init(|| self.assembly_placements().ok().map(|placements| Self::assembly_body_paths(&placements)))
                         && let Some(world) = &world
                     {
                         selected.extend(
