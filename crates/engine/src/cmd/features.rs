@@ -178,7 +178,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("presspull")
         .key("Q")
         .params("face: [x,y,z] and distance: expr (positive adds material, negative cuts), or edges: [[x,y,z]…] and distance (a fillet); body?: the body the face or edges are on (for edges, as for solid.fillet)"),
-    CommandSpec::new("solid.move", "Move/Copy", move_bodies).at("SOLID", "MODIFY").icon("move").key("M").enabled(not_in_sketch).params("bodies: [names]; translate?: [x,y,z] (exprs or numbers); axis?: [x,y,z]; angle?: expr; copy?: bool (default false: keeps the original bodies and transforms a new copy instead of moving them in place); occurrences?: [occurrence paths, root first] (only with copy: each component is copied as an independent component, as Paste New copies it, and the copy moves by the same translate, axis and angle in the world; the reply lists the copies in occurrences)"),
+    CommandSpec::new("solid.move", "Move/Copy", move_bodies).at("SOLID", "MODIFY").icon("move").key("M").enabled(not_in_sketch).params("bodies: [names]; translate?: [x,y,z] (exprs or numbers); axis?: [x,y,z]; origin?: rotation pivot [x,y,z] in the world; angle?: expr; copy?: bool (default false: keeps the original bodies and transforms a new copy instead of moving them in place); occurrences?: [occurrence paths, root first] (only with copy: each component is copied as an independent component, as Paste New copies it, and the copy moves by the same translate, axis and angle in the world; the reply lists the copies in occurrences)"),
 ];
 
 /// Where an extrude starts and which way is positive: a point inside the (first) profile or
@@ -2383,6 +2383,9 @@ fn copy_components(s: &mut Session, p: &Value, paths: Vec<Vec<u64>>) -> Result<V
         if let Some(axis) = p.get("axis") {
             q["axis"] = axis.clone();
         }
+        if let Some(origin) = p.get("origin") {
+            q["origin"] = origin.clone();
+        }
         if let Some(angle) = angle {
             q["angle"] = json!(angle);
         }
@@ -2413,6 +2416,9 @@ fn move_placements(s: &mut Session, p: &Value, plan: crate::frames::PlacementMov
         let mut q = json!({"occurrence": occurrence, "path": path, "space": "world", "translate": translate});
         if let Some(axis) = p.get("axis") {
             q["axis"] = axis.clone();
+        }
+        if let Some(origin) = p.get("origin") {
+            q["origin"] = origin.clone();
         }
         if let Some(angle) = angle {
             q["angle"] = json!(angle);
@@ -2450,7 +2456,7 @@ fn move_body_feature(s: &mut Session, p: &Value) -> Result<Value> {
         None => ["0".into(), "0".into(), "0".into()],
         _ => return Err(bad(cmd, "`translate` must be [x, y, z]")),
     };
-    let angle = expr(p, "angle");
+    let angle = p.get("angle").map(|_| req_expr(cmd, p, "angle")).transpose()?;
     if let Some(a) = &angle {
         check_expr(s, a, Kind::Angle, cmd, "angle")?;
     }
@@ -2462,6 +2468,7 @@ fn move_body_feature(s: &mut Session, p: &Value) -> Result<Value> {
             bodies: bodies.iter().cloned().map(BodyName).collect(),
             translate: t,
             rotate_axis: p.get("axis").and_then(vec3).map(Dir),
+            origin: p.get("origin").map(|v| vec3(v).map(Position).ok_or_else(|| bad(cmd, "`origin` must be a point [x, y, z]"))).transpose()?,
             angle,
             copy,
         },

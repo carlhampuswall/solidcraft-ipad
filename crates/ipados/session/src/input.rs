@@ -15,8 +15,8 @@ use crate::{
     move_handles::MoveGrip,
 };
 
-fn model_drag_plane(handle: &ModelHandle, camera: &Camera, free: bool) -> Option<Plane> {
-    if free {
+fn model_drag_plane(handle: &ModelHandle, camera: &Camera, view_plane: bool) -> Option<Plane> {
+    if view_plane {
         let (x, y, _) = camera.basis();
         Some(Plane { origin: handle.point(), x, y })
     } else {
@@ -150,13 +150,19 @@ pub(crate) enum EditState {
     Rebase,
     Committing,
 }
+#[derive(Clone, Copy)]
+enum MoveDrag {
+    Free(Vec3),
+    Rotate { grip: &'static str, previous: [f64; 2] },
+}
+
 struct Drag {
     contact: u64,
     work: ToolWork,
     state: EditState,
     anchor: Vec3,
     anchor_radius: f64,
-    free_translation: Option<Vec3>,
+    move_drag: Option<MoveDrag>,
     preview_version: Option<u64>,
 }
 
@@ -757,16 +763,30 @@ impl Viewport {
                 return false;
             };
             let mut h = handle.clone();
-            let mut free_translation = None;
+            let mut move_drag = None;
             if let Some(translation) = h.translation {
                 let local = q.map(|v| v / self.metrics.scale);
                 let Some(grip) = self.move_handles().and_then(|arrows| arrows.hit(local)) else { return false };
                 match grip {
-                    MoveGrip::Free => free_translation = Some(translation),
+                    MoveGrip::Free => move_drag = Some(MoveDrag::Free(translation)),
                     MoveGrip::Axis(normal, parameter) => {
                         h.normal = normal;
                         h.parameter = parameter.into();
                         h.distance = translation.dot(normal);
+                        h.angular = false;
+                        h.units = "mm".into();
+                    }
+                    MoveGrip::Rotate(normal, key) => {
+                        h.normal = normal;
+                        h.parameter = "angle".into();
+                        h.distance = if key.strip_prefix("rotate_") == edit.params["rotation_axis"].as_str() {
+                            h.move_angle_degrees.unwrap_or_default()
+                        } else {
+                            0.
+                        };
+                        h.angular = true;
+                        h.units = "deg".into();
+                        move_drag = Some(MoveDrag::Rotate { grip: key, previous: local });
                     }
                 }
             } else {
@@ -775,7 +795,7 @@ impl Viewport {
                     return false;
                 }
             }
-            let Some(mut plane) = model_drag_plane(&h, &self.camera, free_translation.is_some()) else {
+            let Some(mut plane) = model_drag_plane(&h, &self.camera, move_drag.is_some()) else {
                 return false;
             };
             if h.translation.is_some() {
@@ -807,20 +827,12 @@ impl Viewport {
             // A completed modelling contact may still have a preview in flight.
             // The new interaction supersedes that ticket without waiting for CAD.
             self.contacts.pending = None;
-            self.contacts.drag = Some(Drag {
-                contact: e.id,
-                anchor,
-                anchor_radius: h.distance,
-                free_translation,
-                work,
-                state: EditState::Candidate,
-                preview_version: None,
-            });
+            self.contacts.drag =
+                Some(Drag { contact: e.id, anchor, anchor_radius: h.distance, move_drag, work, state: EditState::Candidate, preview_version: None });
             if h.translation.is_some()
                 && let Some(edit) = &mut self.modelling
             {
-                if free_translation.is_some() || self.contacts.active_move_parameter.as_ref().is_some_and(|(_, parameter)| parameter != &h.parameter)
-                {
+                if move_drag.is_some() || self.contacts.active_move_parameter.as_ref().is_some_and(|(_, parameter)| parameter != &h.parameter) {
                     self.contacts.active_move_parameter = None;
                 }
                 edit.handle = Some(h);
@@ -847,15 +859,8 @@ impl Viewport {
             commit: false,
         };
         self.select(Some(Sel::Body { name: h.body.clone() }), false);
-        self.contacts.drag = Some(Drag {
-            contact: e.id,
-            anchor,
-            anchor_radius: h.radius,
-            free_translation: None,
-            work,
-            state: EditState::Candidate,
-            preview_version: None,
-        });
+        self.contacts.drag =
+            Some(Drag { contact: e.id, anchor, anchor_radius: h.radius, move_drag: None, work, state: EditState::Candidate, preview_version: None });
         self.contacts.event(ToolPhase::Begin, Some(anchor));
         if self.contacts.navigating {
             self.contacts.suspend();
@@ -871,10 +876,11 @@ impl Viewport {
             self.contacts.cancel_edit();
             return;
         }
-        if self.metrics.pixel(point).is_none() || self.updating {
+        let Some(pixel) = self.metrics.pixel(point).filter(|_| !self.updating) else {
             self.contacts.cancel_edit();
             return;
-        }
+        };
+        let local = pixel.map(|v| v / self.metrics.scale);
         let state = d.state;
         if e.camera_epoch.is_some_and(|epoch| epoch != self.camera_epoch) {
             return;
@@ -888,7 +894,7 @@ impl Viewport {
                 let Some(h) = self.modelling.as_ref().and_then(|e| e.handle.as_ref()) else {
                     return;
                 };
-                let Some(mut plane) = model_drag_plane(h, &self.camera, d.free_translation.is_some()) else {
+                let Some(mut plane) = model_drag_plane(h, &self.camera, d.move_drag.is_some()) else {
                     return;
                 };
                 if h.translation.is_some() {
@@ -902,6 +908,11 @@ impl Viewport {
             self.contacts.cancel_edit();
             return;
         };
+        let turn = if let Some(MoveDrag::Rotate { grip, previous }) = d.move_drag {
+            self.move_handles().and_then(|handles| handles.rotation_delta(grip, previous, local))
+        } else {
+            None
+        };
         if let Some(d) = &mut self.contacts.drag {
             if state == EditState::Rebase {
                 d.anchor = world;
@@ -912,8 +923,14 @@ impl Viewport {
                     && let Some(h) = self.modelling.as_ref().and_then(|e| e.handle.as_ref())
                 {
                     d.anchor_radius = h.distance;
-                    if d.free_translation.is_some() {
-                        d.free_translation = h.translation;
+                    match &mut d.move_drag {
+                        Some(MoveDrag::Free(base)) => {
+                            if let Some(translation) = h.translation {
+                                *base = translation;
+                            }
+                        }
+                        Some(MoveDrag::Rotate { previous, .. }) => *previous = local,
+                        None => {}
                     }
                 }
                 d.state = EditState::Dragging;
@@ -923,10 +940,18 @@ impl Viewport {
             if !moved {
                 return;
             }
-            let radius = self.modelling.as_ref().and_then(|e| e.handle.as_ref()).map_or_else(
-                || d.anchor_radius + (world - d.anchor).dot(plane.x) / factor,
-                |h| h.proposal(d.anchor, world, d.anchor_radius, plane.x),
-            );
+            let radius = if let Some(MoveDrag::Rotate { previous, .. }) = &mut d.move_drag {
+                // Use consecutive actual samples around the displayed pivot. A trip
+                // through the center starts a new arc without adding a half-turn.
+                *previous = local;
+                let Some(delta) = turn else { return };
+                d.anchor_radius + delta
+            } else {
+                self.modelling.as_ref().and_then(|e| e.handle.as_ref()).map_or_else(
+                    || d.anchor_radius + (world - d.anchor).dot(plane.x) / factor,
+                    |h| h.proposal(d.anchor, world, d.anchor_radius, plane.x),
+                )
+            };
             // Quantise the proposed parameter, never the contact position. Keep
             // the original anchor so sub-step motion accumulates without drift.
             let linear = self.modelling.as_ref().and_then(|edit| edit.handle.as_ref()).is_none_or(|handle| !handle.angular && handle.units == "mm");
@@ -942,7 +967,7 @@ impl Viewport {
                 ToolOperation::Modelling { params, .. } => {
                     let Some(edit) = &mut self.modelling else { return };
                     let Some(handle) = &mut edit.handle else { return };
-                    if let Some(base) = d.free_translation {
+                    if let Some(MoveDrag::Free(base)) = d.move_drag {
                         let delta = world - d.anchor;
                         let translation = base
                             + plane.x * quantize(delta.dot(plane.x), self.drag_step_mm)
@@ -963,7 +988,12 @@ impl Viewport {
                             d.anchor_radius = radius;
                         }
                         if let Some(translation) = &mut handle.translation {
-                            *translation += handle.normal * (radius - handle.distance);
+                            if let Some(MoveDrag::Rotate { grip, .. }) = d.move_drag {
+                                params["rotation_axis"] = json!(grip.strip_prefix("rotate_"));
+                                handle.move_angle_degrees = Some(radius);
+                            } else {
+                                *translation += handle.normal * (radius - handle.distance);
+                            }
                             self.contacts.active_move_parameter = Some((edit.token, handle.parameter.clone()));
                         }
                         handle.distance = radius;

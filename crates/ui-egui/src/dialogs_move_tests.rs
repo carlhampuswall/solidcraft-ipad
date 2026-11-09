@@ -644,6 +644,35 @@ fn editing_a_move_about_a_world_axis_keeps_the_angle_expression() {
     assert_eq!((rx.as_str(), ry.as_str(), rz.as_str()), ("0 deg", "0 deg", "45 deg"));
 }
 
+#[test]
+fn editing_a_pivoted_body_move_keeps_its_angle_and_center() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.run("solid.box", json!({"length": 20, "width": 10, "height": 6})).unwrap();
+    h.app.run("parameters.add", json!({"name":"turn", "expression":"90 deg"})).unwrap();
+    let id = h
+        .app
+        .run(
+            "solid.move",
+            json!({"bodies":["Body1"], "axis":[0,0,1], "origin":[10,5,3],
+        "angle":"turn", "translate":["4 mm",0,0]}),
+        )
+        .unwrap()["feature"]
+        .as_u64()
+        .unwrap();
+    let center = Vec3::new(10., 5., 3.);
+    for angle in ["90 deg", "0 deg"] {
+        h.app.run("parameters.change", json!({"name":"turn", "expression":angle})).unwrap();
+        let d = crate::dialogs::for_feature(&h.app, id, None).unwrap();
+        let p = params(&h.app, &d).unwrap();
+        assert_eq!(p["origin"], json!([10., 5., 3.]));
+        assert_eq!(p["angle"], "turn");
+        let preview = transform(&h.app, &p).unwrap();
+        assert!(apply_point(&preview, center).dist(center + Vec3::X * 4.) < 1e-6);
+        let bounds = h.app.session.model.state().body("Body1").unwrap().mesh().bounds();
+        assert!(bounds.center().dist(center + Vec3::X * 4.) < 1e-6);
+    }
+}
+
 /// A design with a component `Part` holding a 20 mm cube at the origin, seen from above, with no
 /// dialog open. Returns the harness and the part's placement.
 fn part_harness() -> (crate::scenario::Harness, u64) {

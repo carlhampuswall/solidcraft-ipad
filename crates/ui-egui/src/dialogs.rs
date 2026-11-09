@@ -7661,7 +7661,7 @@ pub fn for_feature(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<Dia
             }
             d
         }
-        FeatureKind::Move { bodies, translate, rotate_axis, angle, copy } => {
+        FeatureKind::Move { bodies, translate, rotate_axis, angle, copy, origin } => {
             let mut d = start("solid.move")?;
             // Move stores distances in the first body's frame, which can differ from the
             // feature's component. Refill the world distances that the command accepts.
@@ -7684,10 +7684,14 @@ pub fn for_feature(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<Dia
                 &mut d,
                 &solidcraft_engine::doc::plain(bodies),
                 &world_translate,
-                rotate_axis.map(Vec3::from),
+                rotate_axis.map(|axis| solidcraft_engine::doc::apply_vector(&frame, axis.into())),
                 angle.as_ref(),
                 *copy,
             );
+            if let Some(origin) = origin {
+                let p = solidcraft_engine::doc::apply_point(&frame, (*origin).into());
+                d.extra.insert("origin".into(), json!([p.x, p.y, p.z]));
+            }
             d
         }
         other => {

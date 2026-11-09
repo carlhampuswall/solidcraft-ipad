@@ -1310,6 +1310,7 @@ final class NativeSession {
         case bodyTap([Double], count: UInt32)
         case dragMoveCenter
         case dragMoveX
+        case dragRotateZ
     }
 
     func developmentGesture(_ gesture: DevelopmentGesture, source: InputSample.Source,
@@ -1350,6 +1351,12 @@ final class NativeSession {
                     }
                     first = x
                     last = zip(x, center).map { $0 + ($0 - $1) * 0.75 }
+                case .dragRotateZ:
+                    guard let grip = report.move_handles?["rotate_z"], let end = report.move_handles?["rotate_z_positive"],
+                          grip.count == 2, end.count == 2 else {
+                        throw BridgeError(code: "body_move_check", message: "Missing Z rotation grip")
+                    }
+                    first = grip; last = end
                 }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.alive, lifecycle.accepts(ticket) else { return }

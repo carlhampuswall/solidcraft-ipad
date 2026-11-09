@@ -1056,25 +1056,34 @@ impl Viewport {
         }
         let edit = self.modelling.as_ref()?;
         let handle = edit.handle.as_ref()?;
-        let (parameter, distance, position) = if let Some(offset) = handle.translation {
+        let (parameter, distance, position, units) = if let Some(offset) = handle.translation {
             let parameter = self.active_move_parameter()?;
-            let distance = match parameter {
-                "translate_x" => offset.x,
-                "translate_y" => offset.y,
-                "translate_z" => offset.z,
+            let (distance, grip, units) = match parameter {
+                "translate_x" => (offset.x, parameter, "mm"),
+                "translate_y" => (offset.y, parameter, "mm"),
+                "translate_z" => (offset.z, parameter, "mm"),
+                "angle" => {
+                    let grip = match edit.params["rotation_axis"].as_str()? {
+                        "x" => "rotate_x",
+                        "y" => "rotate_y",
+                        "z" => "rotate_z",
+                        _ => return None,
+                    };
+                    (handle.move_angle_degrees?, grip, "deg")
+                }
                 _ => return None,
             };
-            (parameter, distance, self.move_handles()?.tip_for(parameter)?)
+            (parameter, distance, self.move_handles()?.tip_for(grip)?, units)
         } else {
             let pixel = crate::picking::project(self.vp(), handle.point(), self.metrics.pixels())?;
-            (handle.parameter.as_str(), handle.distance, pixel.map(|v| v / self.metrics.scale))
+            (handle.parameter.as_str(), handle.distance, pixel.map(|v| v / self.metrics.scale), handle.units.as_str())
         };
         if !(0.0..=self.metrics.width_points).contains(&position[0]) || !(0.0..=self.metrics.height_points).contains(&position[1]) {
             return None;
         }
         let expression = if let Some((parent, key)) = parameter.split_once('.') { &edit.params[parent][key] } else { &edit.params[parameter] };
         let expression = expression.as_str().map(str::to_owned).or_else(|| expression.as_f64().map(|v| v.to_string()))?;
-        Some(json!({"token":edit.token,"parameter":parameter,"position":position,"value":distance,"units":handle.units,
+        Some(json!({"token":edit.token,"parameter":parameter,"position":position,"value":distance,"units":units,
                     "expression":expression,"valid":edit.preview.is_some()}))
     }
 

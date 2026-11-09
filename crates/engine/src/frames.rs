@@ -659,16 +659,11 @@ fn map_local(s: &Session, world: &solidcraft_doc::ModelState, id: &str, params: 
     }
     // A move has no picks: its vector, axis and pivot are in the world and turn with the frame
     // of the bodies it moves (an imported part stood upright moved up goes up, not along its
-    // own frame's z). A turn with no pivot is about the world origin.
+    // own frame's z). Omitting the pivot preserves a Move feature's component-local origin.
     let first = (id == "solid.move")
         .then(|| obj.get("bodies").and_then(Value::as_array)?.first()?.as_str())
         .flatten()
         .and_then(|b| command_frames.bodies(s).iter().find(|(world, own, _)| world == b || own == b).map(|(.., m)| *m));
-    let mut obj = obj.clone();
-    if first.is_some() && obj.contains_key("axis") && !obj.contains_key("origin") {
-        obj.insert("origin".into(), serde_json::json!([0.0, 0.0, 0.0]));
-    }
-    let obj = &obj;
     let mut m = Mapper { s, world, f: command_frames, first, changed: false, here: false };
     let body = obj.get("body").or_else(|| obj.get("face_body")).and_then(Value::as_str).map(str::to_string);
     let mut out: Map<String, Value> = obj.clone();

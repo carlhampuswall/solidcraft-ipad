@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.ipados.body_move.choose_axis": "Choose a rotation axis."
+  },
+  "ar": {
+    "ui.ipados.body_move.choose_axis": "اختر محور الدوران."
+  },
+  "de": {
+    "ui.ipados.body_move.choose_axis": "Wähle eine Drehachse."
+  },
+  "he": {
+    "ui.ipados.body_move.choose_axis": "יש לבחור ציר סיבוב."
+  },
+  "ja": {
+    "ui.ipados.body_move.choose_axis": "回転軸を選択してください。"
+  },
+  "ko": {
+    "ui.ipados.body_move.choose_axis": "회전축을 선택하세요."
+  },
+  "vi": {
+    "ui.ipados.body_move.choose_axis": "Chọn trục xoay."
+  },
+  "zh": {
+    "ui.ipados.body_move.choose_axis": "请选择旋转轴。"
+  }
+}

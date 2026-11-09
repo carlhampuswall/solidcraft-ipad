@@ -194,6 +194,7 @@ impl SessionAdapter {
         Some(ModelHandle {
             origin: sketch.plane.to_world(corner.at),
             translation: None,
+            move_angle_degrees: None,
             normal: sketch.plane.x * corner.direction.x + sketch.plane.y * corner.direction.y,
             distance: radius,
             factor: 1.,

@@ -1927,6 +1927,9 @@ pub enum FeatureKind {
         translate: [Expr; 3],
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rotate_axis: Option<Dir>,
+        /// Rotation pivot in the moved bodies' component frame. Absent in older moves.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<Position>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[walk(angle = "Angle")]
         angle: Option<Expr>,

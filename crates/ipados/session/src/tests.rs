@@ -9586,6 +9586,65 @@ fn body_move_handles_keep_depth_and_overlapping_axes_reachable() {
 }
 
 #[test]
+fn body_rotation_grips_preview_signed_angles_without_changing_translation() {
+    let (adapter, mut view) = proof();
+    let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
+    let edit = adapter.begin_model(755, Some("solid.move"), None, &[Sel::Body { name }]).unwrap();
+    let mut params = edit.params.clone();
+    params["copy"] = json!(true);
+    params["translate_x"] = json!("5 mm");
+    let preview = adapter.prepare_model(&edit, params, false).unwrap();
+    view.begin_model(edit).unwrap();
+    view.publish_model(755, &preview).unwrap();
+    let camera = view.camera;
+    let frame = view.diagnostic();
+    let center = &frame["move_handles"]["center"];
+    for (axis, source, reverse, expected) in [
+        ("x", InputSource::Pencil, false, 20.),
+        ("x", InputSource::Finger, false, 40.),
+        ("y", InputSource::Indirect, true, -20.),
+        ("z", InputSource::Pencil, false, 20.),
+    ] {
+        let key = format!("rotate_{axis}");
+        let grips = &view.diagnostic()["move_handles"];
+        let position = |k: &str| serde_json::from_value::<[f64; 2]>(grips[k].clone()).unwrap();
+        let start = position(&key);
+        let positive = position(&format!("{key}_positive"));
+        let end = if reverse {
+            // Reflect the positive arc endpoint across its initial radius.
+            let [cx, cy] = position("center");
+            let (x, y) = (start[0] - cx, start[1] - cy);
+            let dot = (x * (positive[0] - cx) + y * (positive[1] - cy)) / (x * x + y * y);
+            [cx + 2. * x * dot - (positive[0] - cx), cy + 2. * y * dot - (positive[1] - cy)]
+        } else {
+            positive
+        };
+        for (phase, p, time) in [(InputPhase::Began, start, 1.), (InputPhase::Moved, end, 2.), (InputPhase::Ended, end, 3.)] {
+            let mut event = sample(&view, source, phase, 91, p, time);
+            event.display_preview = true;
+            view.input(event).unwrap();
+        }
+        let work = view.take_tool_work().unwrap();
+        let current = view.model_edit(755).unwrap();
+        assert_eq!(current.params["rotation_axis"], axis);
+        assert_eq!(current.params["translate_x"], "5 mm");
+        assert_eq!(current.params["copy"], true);
+        let prepared = adapter.prepare_tool_with_model(work, Some(current)).unwrap();
+        assert!(view.publish_tool_preview(prepared));
+        let diagnostic = view.diagnostic();
+        let value = &diagnostic["model_value"];
+        assert_eq!(value["parameter"], "angle");
+        assert_eq!(value["units"], "deg");
+        assert!((value["value"].as_f64().unwrap() - expected).abs() < 1e-6, "{value}");
+        assert_eq!(value["position"], diagnostic["move_handles"][key]);
+        assert_eq!(&diagnostic["move_handles"]["center"], center);
+        assert_eq!(view.camera, camera);
+    }
+    view.cancel_model();
+    assert!(view.diagnostic()["model_value"].is_null());
+}
+
+#[test]
 fn free_move_grip_follows_the_pen_in_the_view_plane_after_an_axis_drag() {
     let (adapter, mut view) = proof();
     let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
@@ -12126,7 +12185,13 @@ fn modelling_body_move_previews_move_and_copy_from_the_same_source_and_commits_o
     let edit = adapter.begin_model(1, Some("solid.move"), None, &selection).unwrap();
     assert_eq!(edit.params["copy"], false);
     assert!(adapter.unchanged_body_move(&edit, &edit.params));
-    for (key, value) in [("translate_y", json!("5 mm - 5 mm")), ("body", json!("Unknown")), ("copy", json!(true))] {
+    for (key, value) in [
+        ("translate_y", json!("5 mm - 5 mm")),
+        ("angle", json!("90 deg - 90 deg")),
+        ("angle", json!("-15 deg")),
+        ("body", json!("Unknown")),
+        ("copy", json!(true)),
+    ] {
         let mut intentional = edit.params.clone();
         intentional[key] = value;
         assert!(!adapter.unchanged_body_move(&edit, &intentional));
@@ -12160,7 +12225,14 @@ fn modelling_body_move_previews_move_and_copy_from_the_same_source_and_commits_o
     }
     viewport.cancel_model();
     assert!(centre(&viewport.snapshot().unwrap().model, "Foundation").dist(original) < 1e-6);
-    for (key, value) in [("body", json!("missing")), ("copy", json!("true")), ("translate_z", json!("bad expression"))] {
+    for (key, value) in [
+        ("body", json!("missing")),
+        ("copy", json!("true")),
+        ("translate_z", json!("bad expression")),
+        ("rotation_axis", json!("w")),
+        ("angle", json!(false)),
+        ("angle", json!("1 mm")),
+    ] {
         let mut invalid = params.clone();
         invalid[key] = value;
         assert!(adapter.prepare_model(&edit, invalid, true).is_err());
@@ -12180,6 +12252,35 @@ fn modelling_body_move_previews_move_and_copy_from_the_same_source_and_commits_o
 }
 
 #[test]
+fn modelling_body_rotation_preserves_the_pivot_and_angle_expression_on_the_copy() {
+    let mut adapter = SessionAdapter::new();
+    adapter.execute("solid.box", json!({"length":18,"width":6,"height":4,"center":[34,9,7],"body_name":"Bar"})).unwrap();
+    adapter.execute("parameters.add", json!({"name":"spin","expression":"-90 deg","unit":"deg"})).unwrap();
+    let edit = adapter.begin_model(3, Some("solid.move"), None, &[Sel::Body { name: "Bar".into() }]).unwrap();
+    let center = edit.handle.as_ref().unwrap().point();
+    let mut params = edit.params.clone();
+    params["copy"] = json!(true);
+    params["translate_x"] = json!("5 mm");
+    params["angle"] = json!("spin");
+    let result = adapter.prepare_model(&edit, params.clone(), false).unwrap();
+    let copy = result.reply["created_bodies"][0].as_str().unwrap().to_owned();
+    assert_eq!(adapter.session.world_state().unwrap().bodies.len(), 1);
+    assert_eq!(result.handle.as_ref().unwrap().move_angle_degrees, Some(-90.));
+    modelling_commit(&mut adapter, &edit, params);
+    let restored = solidcraft_engine::doc::Document::from_json(&adapter.session.doc.to_json()).unwrap();
+    let mut reopened = solidcraft_engine::Session::new(restored);
+    for (angle, size) in [("-90 deg", Vec3::new(6., 18., 4.)), ("180 deg", Vec3::new(18., 6., 4.))] {
+        reopened.execute("parameters.change", &json!({"name":"spin","expression":angle})).unwrap();
+        let world = reopened.world_state().unwrap();
+        let bounds = world.body(&copy).unwrap().body.exact_bounds().unwrap();
+        assert!(bounds.center().dist(center + Vec3::X * 5.) < 1e-6);
+        assert!(bounds.size().dist(size) < 1e-6);
+        let original = world.body("Bar").unwrap().body.exact_bounds().unwrap();
+        assert!(original.center().dist(center) < 1e-6 && original.size().dist(Vec3::new(18., 6., 4.)) < 1e-6);
+    }
+}
+
+#[test]
 fn modelling_body_move_uses_world_axes_on_a_rotated_component() {
     let mut adapter = SessionAdapter::new();
     adapter.execute("component.create", json!({"name":"Bracket","grounded":false})).unwrap();
@@ -12191,11 +12292,15 @@ fn modelling_body_move_uses_world_axes_on_a_rotated_component() {
     let edit = adapter.begin_model(2, Some("solid.move"), None, &[Sel::Body { name: "Foot".into() }]).unwrap();
     let mut params = edit.params.clone();
     params["translate_y"] = json!("-9 mm");
+    params["rotation_axis"] = json!("y");
+    params["angle"] = json!("90 deg");
     let preview = adapter.prepare_model(&edit, params.clone(), false).unwrap();
     let target = source - Vec3::Y * 9.;
     assert!(preview.handle.as_ref().unwrap().point().dist(target) < 1e-6);
     modelling_commit(&mut adapter, &edit, params);
     assert!(centre(&adapter).dist(target) < 1e-6);
+    let world = adapter.session.world_state().unwrap();
+    assert!(world.body("Foot").unwrap().body.exact_bounds().unwrap().size().dist(Vec3::new(6., 4., 8.)) < 1e-6);
     adapter.execute("edit.undo", json!({})).unwrap();
     assert!(centre(&adapter).dist(source) < 1e-6);
 }

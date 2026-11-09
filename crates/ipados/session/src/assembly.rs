@@ -1053,6 +1053,7 @@ impl SessionAdapter {
         Some(crate::modelling::ModelHandle {
             origin,
             translation: None,
+            move_angle_degrees: None,
             normal,
             distance,
             factor: 1.,

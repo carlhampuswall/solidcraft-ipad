@@ -216,6 +216,9 @@ pub struct ModelHandle {
     /// Body Move has three independent world-axis offsets around the same centre.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) translation: Option<solidcore_record::Vec3>,
+    /// Evaluated on the engine lane, including when a translation grip is active.
+    #[serde(skip)]
+    pub(crate) move_angle_degrees: Option<f64>,
     pub normal: solidcore_record::Vec3,
     pub distance: f64,
     pub factor: f64,
@@ -425,6 +428,25 @@ fn length_expression(fields: &mut Vec<Value>, key: &str, label: &str) {
     let mut descriptor = field(key, label, "expression", Vec::new());
     descriptor["units"] = json!(solidcraft_engine::doc::expr::Kind::Length.default_unit());
     fields.push(descriptor);
+}
+
+fn move_rotation_axis(choice: Option<&Value>) -> Option<solidcore_record::Vec3> {
+    use solidcore_record::Vec3;
+    match choice {
+        None => Some(Vec3::Z),
+        Some(value) => match value.as_str()? {
+            "x" => Some(Vec3::X),
+            "y" => Some(Vec3::Y),
+            "z" => Some(Vec3::Z),
+            _ => None,
+        },
+    }
+}
+
+// Keep old Move forms valid and plain zero rotations out of translation-only features.
+// Parameter expressions can evaluate to zero today and drive a turn after a rebuild.
+fn zero_move_angle(angle: Option<&Value>) -> bool {
+    angle.is_none_or(|v| v.as_f64() == Some(0.) || v.as_str().is_some_and(|s| matches!(s.trim(), "0" | "-0" | "0 deg" | "-0 deg")))
 }
 
 fn boolean_choices() -> Vec<Value> {
@@ -1061,6 +1083,7 @@ impl SessionAdapter {
         Some(ModelHandle {
             origin,
             translation: None,
+            move_angle_degrees: None,
             normal,
             distance,
             factor,
@@ -1081,26 +1104,35 @@ impl SessionAdapter {
         };
         let translation = Vec3::new(length("translate_x")?, length("translate_y")?, length("translate_z")?);
         let world = self.session.world_state().ok()?;
-        // The bounds centre locates the viewport control only. The shared Move
-        // command receives the selected world body name and raw expressions.
-        let origin = world.body(edit.params["body"].as_str()?)?.mesh().bounds().center();
-        if !origin.is_finite() || !translation.is_finite() {
+        let origin = world.body(edit.params["body"].as_str()?)?.body.exact_bounds().ok()?.center();
+        let axis = move_rotation_axis(edit.params.get("rotation_axis"))?;
+        let angle = match edit.params.get("angle") {
+            None => 0.,
+            Some(value) => match value.as_f64() {
+                Some(degrees) => degrees,
+                None => self.session.doc.eval(value.as_str()?, solidcraft_engine::doc::expr::Kind::Angle).ok()?.to_degrees(),
+            },
+        };
+        if !origin.is_finite() || !translation.is_finite() || !angle.is_finite() {
             return None;
         }
         let (normal, parameter, distance) = match edit.handle.as_ref().map(|handle| handle.parameter.as_str()) {
             Some("translate_y") => (Vec3::Y, "translate_y", translation.y),
             Some("translate_z") => (Vec3::Z, "translate_z", translation.z),
+            Some("angle") => (axis, "angle", angle),
             _ => (Vec3::X, "translate_x", translation.x),
         };
+        let angular = parameter == "angle";
         Some(ModelHandle {
             origin,
             translation: Some(translation),
+            move_angle_degrees: Some(angle),
             normal,
             distance,
             factor: 1.,
             parameter: parameter.into(),
-            units: "mm".into(),
-            angular: false,
+            units: if angular { "deg" } else { "mm" }.into(),
+            angular,
             arm: Vec3::ZERO,
             size: 0.,
         })
@@ -1182,6 +1214,7 @@ impl SessionAdapter {
         Some(ModelHandle {
             origin,
             translation: None,
+            move_angle_degrees: None,
             normal,
             distance,
             factor: 1.,
@@ -1219,6 +1252,7 @@ impl SessionAdapter {
         Some(ModelHandle {
             origin: spot.point,
             translation: None,
+            move_angle_degrees: None,
             normal: normal.vec(),
             distance,
             factor: 1.,
@@ -1489,7 +1523,7 @@ impl SessionAdapter {
                 }
                 _ => None,
             });
-            edit.params = json!({"body":source,"copy":false});
+            edit.params = json!({"body":source,"copy":false,"rotation_axis":"z","angle":"0 deg"});
             let bodies = world.bodies.iter().map(|body| option(&body.name, json!(body.name))).collect();
             edit.fields.push(field("body", "ui.ipados.modelling.field.body", "choice", bodies));
             edit.fields.push(field("copy", "ui.ipados.body_move.copy", "choice", boolean_choices()));
@@ -1497,6 +1531,15 @@ impl SessionAdapter {
                 edit.params[key] = json!("0 mm");
                 length_expression(&mut edit.fields, key, &format!("ui.ipados.assembly.field.{key}"));
             }
+            edit.fields.push(field(
+                "rotation_axis",
+                "ui.ipados.assembly.field.axis",
+                "choice",
+                ["x", "y", "z"].into_iter().map(|axis| option(axis.to_uppercase(), json!(axis))).collect(),
+            ));
+            let mut angle = field("angle", "ui.ipados.assembly.field.angle", "expression", Vec::new());
+            angle["units"] = json!("deg");
+            edit.fields.push(angle);
             return Ok(());
         }
         if matches!(edit.operation.as_str(), "solid.fillet" | "solid.chamfer" | "solid.shell") {
@@ -1828,6 +1871,8 @@ impl SessionAdapter {
         if edit.operation != "solid.move"
             || self.validate_model(edit).is_err()
             || params["copy"] != false
+            || !zero_move_angle(params.get("angle"))
+            || move_rotation_axis(params.get("rotation_axis")).is_none()
             || params["body"] != edit.params["body"]
             || edit.handle.is_none()
         {
@@ -1877,11 +1922,17 @@ impl SessionAdapter {
         }
         if edit.operation == "solid.move" {
             let name = params["body"].as_str().ok_or_else(|| error("selection", "ui.ipados.body_move.choose_body"))?;
-            if self.session.world_state()?.body(name).is_none() {
-                return Err(error("selection", "ui.ipados.body_move.choose_body"));
-            }
+            let world = self.session.world_state()?;
+            let body = world.body(name).ok_or_else(|| error("selection", "ui.ipados.body_move.choose_body"))?;
+            let axis = move_rotation_axis(params.get("rotation_axis")).ok_or_else(|| error("bad_params", "ui.ipados.body_move.choose_axis"))?;
             let copy = params["copy"].as_bool().ok_or_else(|| error("bad_params", "ui.ipados.body_move.choose_copy"))?;
             p = json!({"bodies":[name],"translate":[params["translate_x"], params["translate_y"], params["translate_z"]],"copy":copy});
+            if !zero_move_angle(params.get("angle")) {
+                let origin = body.body.exact_bounds().map_err(|e| error("geometry", e.to_string()))?.center();
+                p["origin"] = json!(origin);
+                p["axis"] = json!(axis);
+                p["angle"] = params["angle"].clone();
+            }
         }
         let target_feature = edit.feature.and_then(|id| self.session.doc.feature(id));
         if edit.editing_extrusion() && p["profile"].is_null() {

@@ -76,6 +76,7 @@ fn switch_type(app: &SolveApp, d: &mut Dialog, m: usize) {
         i.items = bodies;
     }
     d.extra.remove("pivot");
+    d.extra.remove("origin");
     d.active = if bodies_empty(d) { 0 } else { 1.min(d.inputs.len() - 1) };
 }
 
@@ -307,7 +308,7 @@ fn pivot(app: &SolveApp, d: &Dialog) -> Option<Vec3> {
     if let Some(p) = sel_point(app, d, items(d, 1).first()) {
         return Some(p);
     }
-    if let Some(a) = d.extra.get("pivot").and_then(|v| serde_json::from_value::<[f64; 3]>(v.clone()).ok()) {
+    if let Some(a) = d.extra.get("origin").or_else(|| d.extra.get("pivot")).and_then(|v| serde_json::from_value::<[f64; 3]>(v.clone()).ok()) {
         return Some(Vec3::new(a[0], a[1], a[2]));
     }
     bodies_center(app, d)
@@ -361,7 +362,7 @@ enum Step {
     Needs(String),
 }
 
-/// The rigid transform of solid.move parameters: the turn about the origin, then the translation.
+/// The rigid transform used for previewing or composing move steps.
 fn transform(app: &SolveApp, p: &Value) -> Result<Mat, String> {
     let value = |v: &Value, f: fn(&SolveApp, &str) -> Result<f64, String>| match v {
         Value::String(e) => f(app, e),
@@ -377,7 +378,8 @@ fn transform(app: &SolveApp, p: &Value) -> Result<Mat, String> {
         Some(a) if a.len() == 3 => Vec3::new(value(&a[0], len)?, value(&a[1], len)?, value(&a[2], len)?),
         _ => Vec3::Z,
     };
-    Ok(rigid(t, Vec3::ZERO, axis, value(angle, ang)?))
+    let origin = p.get("origin").and_then(|v| serde_json::from_value::<Vec3>(v.clone()).ok()).unwrap_or(Vec3::ZERO);
+    Ok(rigid(t, origin, axis, value(angle, ang)?))
 }
 
 /// `p` with its translation and turn replaced by `m`'s.
@@ -388,6 +390,7 @@ fn with_transform(mut p: Value, m: &Mat) -> Value {
     if let Some(o) = p.as_object_mut() {
         o.remove("axis");
         o.remove("angle");
+        o.remove("origin");
     }
     if th.abs() > 1e-12 {
         p["axis"] = json!([axis.x, axis.y, axis.z]);
@@ -410,7 +413,15 @@ fn step(app: &SolveApp, d: &Dialog) -> Result<Step, String> {
         TRANSLATE => p["translate"] = json!([x, y, z]),
         FREE => {
             let a = [ang(app, rx)?, ang(app, ry)?, ang(app, rz)?];
-            let turned: Vec<usize> = (0..3).filter(|i| a[*i].abs() > 1e-12).collect();
+            let angles = [rx, ry, rz];
+            let turned: Vec<usize> = (0..3)
+                .filter(|i| a[*i].abs() > 1e-12 || d.extra.contains_key("origin") && !solidcraft_engine::doc::expr::is_literal(angles[*i]))
+                .collect();
+            // Keep an edited feature's saved pivot independent of its angle and translation.
+            if d.extra.contains_key("origin") {
+                let piv = pivot(app, d).ok_or("select bodies first")?;
+                p["origin"] = json!([piv.x, piv.y, piv.z]);
+            }
             if turned.is_empty() {
                 p["translate"] = json!([x, y, z]);
                 // A rotation kept from an edited move about another axis.
@@ -424,15 +435,18 @@ fn step(app: &SolveApp, d: &Dialog) -> Result<Step, String> {
                 let r = gizmo::mul(&gizmo::mul(&gizmo::rotation(Vec3::Z, a[2]), &gizmo::rotation(Vec3::Y, a[1])), &gizmo::rotation(Vec3::X, a[0]));
                 let (axis, th) = gizmo::axis_angle(&r);
                 match turned.as_slice() {
-                    // One turn about the origin: the typed values stay as they are.
-                    [i] if piv.len() < 1e-9 => {
+                    [i] if p.get("origin").is_some() || piv.len() < 1e-9 => {
                         p["translate"] = json!([x, y, z]);
                         p["axis"] = json!([[1, 0, 0], [0, 1, 0], [0, 0, 1]][*i]);
                         p["angle"] = json!([rx, ry, rz][*i]);
                     }
                     _ => {
-                        let t = Vec3::new(len(app, x)?, len(app, y)?, len(app, z)?);
-                        p["translate"] = num(piv - gizmo::apply(&r, piv) + t);
+                        p["translate"] = if p.get("origin").is_some() {
+                            json!([x, y, z])
+                        } else {
+                            let t = Vec3::new(len(app, x)?, len(app, y)?, len(app, z)?);
+                            num(piv - gizmo::apply(&r, piv) + t)
+                        };
                         p["axis"] = json!([axis.x, axis.y, axis.z]);
                         p["angle"] = json!(deg(th));
                     }

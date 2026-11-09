@@ -671,8 +671,10 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                     }
                 } else if ProcessInfo.processInfo.arguments.contains("--surface-handles-check") {
                     self.developmentCheckStarted = true; self.checkSurfaceHandlesOnDevice()
+                } else if ProcessInfo.processInfo.arguments.contains("--body-rotation-check") {
+                    self.developmentCheckStarted = true; self.checkBodyMoveOnDevice(rotate: true)
                 } else if ProcessInfo.processInfo.arguments.contains("--body-move-check") {
-                    self.developmentCheckStarted = true; self.checkBodyMoveOnDevice()
+                    self.developmentCheckStarted = true; self.checkBodyMoveOnDevice(rotate: false)
                 } else if ProcessInfo.processInfo.arguments.contains("--numeric-entry-check") {
                     self.developmentCheckStarted = true; self.checkNumericEntryOnDevice()
                 } else if ProcessInfo.processInfo.arguments.contains("--inline-dimension-check") {
@@ -5011,20 +5013,21 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
 /// Opt-in device evidence driver. It uses the ordinary controller forms and their
 /// Preview/Apply/Cancel callbacks. It never synthesizes a hardware Pencil event.
 private extension FoundationController {
-    func checkBodyMoveOnDevice() {
+    func checkBodyMoveOnDevice(rotate: Bool) {
         guard let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
         let run = ProcessInfo.processInfo.arguments.first { $0.hasPrefix("--body-move-run=") } ?? ""
         let original = "Move block"
         var captures: [String] = []
         var finished = false
         var translation = ""
+        var draggedAngle: Double = 0
         var stage = "setup"
         func finish(_ problem: String? = nil) {
             guard !finished else { return }
             finished = true
             let report: [String: Any] = ["passed": problem == nil, "failure": problem ?? "", "stage": stage, "run_id": run,
                 "candidate": Bundle.main.object(forInfoDictionaryKey: "SolidCraftCandidate") as? String ?? "",
-                "translation_x": translation, "screenshots": captures, "library_project_untouched": session.currentProject == nil]
+                "translation_x": translation, "dragged_angle_deg": draggedAngle, "screenshots": captures, "library_project_untouched": session.currentProject == nil]
             do { try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys, .prettyPrinted])
                 .write(to: directory.appendingPathComponent("body-move-check.json"), options: .atomic) }
             catch { NSLog("Body move report failed: %@", String(describing: error)) }
@@ -5055,18 +5058,21 @@ private extension FoundationController {
             return window.hitTest(point, with: nil)?.isDescendant(of: button) == true
         }
         func bodyNames() -> [String] { state?.rows.filter { $0.kind == "body" }.compactMap { $0.entity?.name } ?? [] }
-        func enterDistance() {
-            capture("copy")
+        func enterValue() {
+            let parameter = rotate ? "angle" : "translate_x"
+            let value = rotate ? -35.0 : -12.0
+            let units = rotate ? "deg" : "mm"
+            capture(rotate ? "rotation" : "copy")
             modelValueButton.sendActions(for: .touchUpInside)
-            wait("X distance editor", until: { self.modelValueEditor?.editor.field.isFirstResponder == true }) {
-                guard let popup = self.modelValueEditor, popup.parameter == "translate_x",
-                      let apply = control("workspace-expression-apply", in: popup.view) else { finish("Missing X distance editor"); return }
-                popup.editor.field.text = "-12 mm"
+            wait("Handle numeric editor", until: { self.modelValueEditor?.editor.field.isFirstResponder == true }) {
+                guard let popup = self.modelValueEditor, popup.parameter == parameter,
+                      let apply = control("workspace-expression-apply", in: popup.view) else { finish("Missing numeric editor for " + parameter); return }
+                popup.editor.field.text = "\(Int(value)) \(units)"
                 popup.editor.field.sendActions(for: .editingChanged)
-                wait("Signed distance preview", until: {
-                    self.modelValue?.parameter == "translate_x" && self.modelValue?.value == -12 && !popup.editor.busy
+                wait("Signed numeric preview", until: {
+                    self.modelValue?.parameter == parameter && self.modelValue?.units == units && self.modelValue?.value == value && !popup.editor.busy
                 }) {
-                    capture("distance")
+                    capture(rotate ? "angle" : "distance")
                     apply.sendActions(for: .touchUpInside)
                     wait("Apply copied body", until: { !self.modellingEditing && bodyNames().count == 2 && bodyNames().contains(original) &&
                         self.state?.modelling?.timeline.count == 2 && !self.canvas.displayingPreview && self.presentedViewController == nil }) {
@@ -5075,6 +5081,20 @@ private extension FoundationController {
                         wait("Undo copied body", until: { bodyNames() == [original] && self.state?.modelling?.timeline.count == 1 }) { finish() }
                     }
                 }
+            }
+        }
+        func dragRotation(_ form: ModellingInspector) {
+            let offsets = form.params
+            session.developmentGesture(.dragRotateZ, source: .pencil) { result in
+                if case .failure(let error) = result { finish(error.description); return }
+                wait("Z rotation grip", until: {
+                    guard let angle = self.modelValue, angle.parameter == "angle", angle.units == "deg", angle.value > 0,
+                          form.params["rotation_axis"] == .string("z"), form.params["copy"] == .bool(true),
+                          ["translate_x", "translate_y", "translate_z"].allSatisfy({ form.params[$0] == offsets[$0] }),
+                          self.canvas.displayingPreview && hittable(self.modelValueButton) else { return false }
+                    draggedAngle = angle.value
+                    return true
+                }) { enterValue() }
             }
         }
         func dragAxis(_ form: ModellingInspector) {
@@ -5086,7 +5106,10 @@ private extension FoundationController {
                           form.params["translate_y"] == y, form.params["translate_z"] == z else { return false }
                     translation = x
                     return self.canvas.displayingPreview && hittable(self.modelValueButton)
-                }) { enterDistance() }
+                }) {
+                    if rotate { dragRotation(form) }
+                    else { enterValue() }
+                }
             }
         }
         func dragCenter(_ form: ModellingInspector) {
@@ -5129,7 +5152,7 @@ private extension FoundationController {
         guard session.currentProject == nil else { finish("Expected a disposable fixture"); return }
         canvas.bodyMoveTapEnabled = true; extrudeOnFaceSelection = true; compactInspector = true; compactToolControls = true
         let commands: [(String, [String: Any])] = [("file.new", [:]),
-            ("solid.box", ["length": 20, "width": 20, "height": 20, "body_name": original]),
+            ("solid.box", ["length": rotate ? 32 : 20, "width": 20, "height": 20, "body_name": original]),
             ("select.filter", ["filter": "auto"]), ("view.tool_handles", ["enabled": true]),
             ("view.isometric", [:]), ("view.fit", [:])]
         func prepare(_ index: Int) {

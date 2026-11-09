@@ -474,11 +474,16 @@ struct MoveHandlePlacement {
         }
         guard let origin = point("center"), let x = point("x"), let y = point("y"), let z = point("z") else { return nil }
         center = origin
-        // Protect the center and the full hit area along each shaft when placing tappable controls.
-        grips = [x, y, z].map { tip in
+        let shafts = [x, y, z].map { tip in
             CGRect(x: min(origin.x, tip.x), y: min(origin.y, tip.y),
                    width: abs(origin.x - tip.x), height: abs(origin.y - tip.y)).insetBy(dx: -17, dy: -17)
         }
+        // Rust publishes each arc's hit bounds with its projected handle.
+        let arcs: [CGRect] = ["rotate_x_bounds", "rotate_y_bounds", "rotate_z_bounds"].compactMap { key in
+            guard let b = points[key], b.count == 4, b.allSatisfy(\.isFinite), b[2] > b[0], b[3] > b[1] else { return nil }
+            return CGRect(x: viewport.minX + b[0], y: viewport.minY + b[1], width: b[2] - b[0], height: b[3] - b[1])
+        }
+        grips = shafts + arcs
     }
 
     func controlFrame(at anchor: CGPoint, size: CGSize, bounds: CGRect, obstacles: [CGRect]) -> CGRect? {
