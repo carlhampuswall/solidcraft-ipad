@@ -17,7 +17,7 @@ Keep subsequent work on the shared `develop` checkout.
 | Project library, references and browser | Pending |
 | Native workspace, input, session lifecycle and presentation | Pending |
 | Rust session, bridge, renderer and native ABI | Assembly traversal checked. History, lifecycle and reference polling pending. |
-| Fork edits to shared crates and dependency integration | Embedded import contract and vendored patch checked. Remaining shared deltas in review. |
+| Fork edits to shared crates and dependency integration | Reviewed. Embedded import contract and multi-plane Extrude fixed. |
 
 Compare the tag to the integrated upstream parent. For vendored solidcore,
 review the fork's compatibility patch against the recorded dependency pin.
@@ -50,3 +50,12 @@ library built on Rust 1.95. The engine test suite was not run.
 The 605 vendored solidcore source paths matched the integration's pinned
 checkout apart from the documented array-to-slice coercion in
 `blend/blend_corner/mixed.rs`.
+
+### Multi-plane Extrude
+
+The command now retains one copy of the shared input parameters across face
+groups. It still determines each automatic operation before the first cut can
+alter a later face. All 13 face-extrusion adapter tests passed, including a
+failure on a later plane that restores the original document and undo history.
+Engine-library Clippy and formatting passed. The shared review covered the
+fork's document, sketch, engine, GPU, locale and build-integration edits.

@@ -902,21 +902,21 @@ fn extrude(s: &mut Session, p: &Value) -> Result<Value> {
         // particular a cut must not erase or resize a later group's source face.
         let sources = groups.iter().map(|points| super::face::sketch_of_faces(s, points, cmd, str_(p, "face_body"))).collect::<Result<Vec<_>>>()?;
         let source_state = s.model.state();
-        let proposals: Vec<_> = groups
-            .into_iter()
-            .zip(sources)
-            .map(|(points, source)| {
-                let mut params = p.clone();
-                params["faces"] = json!(points);
-                if str_(p, "operation").is_some_and(|operation| operation.eq_ignore_ascii_case("auto")) {
-                    params["operation"] = json!(auto_operation_in(s, &params, &source_state).unwrap_or("new"));
-                }
-                (params, source)
-            })
-            .collect();
+        let auto = str_(p, "operation").is_some_and(|operation| operation.eq_ignore_ascii_case("auto"));
+        let mut params = p.clone();
+        let mut proposals = Vec::with_capacity(groups.len());
+        for (points, source) in groups.into_iter().zip(sources) {
+            params["faces"] = json!(points);
+            let operation = auto.then(|| auto_operation_in(s, &params, &source_state).unwrap_or("new"));
+            proposals.push((params["faces"].take(), operation, source));
+        }
         let mut reply = Value::Null;
         let mut changes = [Vec::new(), Vec::new(), Vec::new()];
-        for (params, (id, inside, body)) in proposals {
+        for (faces, operation, (id, inside, body)) in proposals {
+            params["faces"] = faces;
+            if let Some(operation) = operation {
+                params["operation"] = json!(operation);
+            }
             reply = extrude_profile(s, &params, Some((id, ProfileSel::Points { points: inside }, body)))?;
             for (key, names) in ["created_bodies", "changed_bodies", "removed_bodies"].into_iter().zip(&mut changes) {
                 for name in reply[key].as_array().into_iter().flatten() {
