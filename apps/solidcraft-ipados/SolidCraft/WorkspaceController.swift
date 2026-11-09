@@ -5171,31 +5171,45 @@ private extension FoundationController {
         }
         func endOnOrbit(_ start: CGPoint, then next: @escaping () -> Void) {
             stage = "Presented end-on orbit"
-            let angles = [9.0, 4, 0, -4, -9]
+            let prefix = "--move-orbit-poses="
+            let poses: [[Double]]
+            if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(prefix) }) {
+                guard let requested = try? JSONDecoder().decode([[Double]].self, from: Data(arg.dropFirst(prefix.count).utf8)),
+                      (1...64).contains(requested.count),
+                      requested.allSatisfy({ $0.count == 2 && abs($0[0]) <= 360 && abs($0[1]) <= 89 }) else {
+                    finish("Invalid device orbit sample list"); return
+                }
+                poses = requested
+            } else {
+                poses = [9.0, 4, 0, -4, -9].map { [-90, $0] }
+            }
             session.developmentOrbitContact(.began, at: start) { result in
                 switch result {
                 case .failure(let error): finish(error.description)
                 case .success(let initial):
                     func move(_ index: Int) {
-                        let degrees = angles[min(index, angles.count - 1)]
-                        let pitch = degrees * .pi / 180, yaw = -Double.pi / 2
+                        let pose = poses[min(index, poses.count - 1)]
+                        let yaw = pose[0] * .pi / 180, pitch = pose[1] * .pi / 180
                         let point = CGPoint(x: start.x + (yaw - initial.yaw) / 0.008,
                                             y: start.y + (pitch - initial.pitch) / 0.008)
-                        let ended = index == angles.count
+                        let ended = index == poses.count
                         self.session.developmentOrbitContact(ended ? .ended : .moved, at: point) { result in
                             switch result {
                             case .failure(let error): finish(error.description)
                             case .success(let frame):
-                                guard abs(frame.yaw - yaw) < 0.002, abs(frame.pitch - pitch) < 0.002 else {
+                                guard abs(atan2(sin(frame.yaw - yaw), cos(frame.yaw - yaw))) < 0.002, abs(frame.pitch - pitch) < 0.002 else {
                                     finish("Finger missed the requested end-on view"); return
                                 }
                                 if ended { restoreIsometric(next); return }
                                 let name = "end-on-" + String(index)
                                 let surface: UIView = self.view.window ?? self.view
                                 let scale = UIGraphicsImageRendererFormat.default().scale
-                                var pixels: [String: [Double]] = ["scale": [scale]]
-                                for key in ["center", "x", "y", "z"] {
-                                    guard let p = frame.handles[key], p.count == 2 else { finish("Missing " + key); return }
+                                var pixels: [String: [Double]] = ["scale": [scale], "view_degrees": pose]
+                                for key in ["center", "x", "y", "z", "rotate_x", "rotate_y", "rotate_z"] {
+                                    guard let p = frame.handles[key], p.count == 2 else {
+                                        if key.hasPrefix("rotate_") { continue }
+                                        finish("Missing " + key); return
+                                    }
                                     let q = self.canvas.convert(CGPoint(x: p[0], y: p[1]), to: surface)
                                     pixels[key] = [q.x * scale, q.y * scale]
                                 }
