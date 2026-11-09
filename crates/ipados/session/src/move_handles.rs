@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use solidcore_record::Vec3;
 use solidcraft_engine::{geom::prelude::*, view::Palette};
-use solidcraft_render::{Scene, SceneLine};
+use solidcraft_render::{Camera, Mat4, Scene, SceneLine};
 
 use crate::{Viewport, modelling::ModelHandle, picking::project};
 
@@ -10,11 +10,13 @@ const AXES: [(Vec3, &str); 3] = [(Vec3::X, "translate_x"), (Vec3::Y, "translate_
 const ROTATIONS: [&str; 3] = ["rotate_x", "rotate_y", "rotate_z"];
 const LENGTH: f64 = 58.;
 const CENTER_RADIUS: f64 = 12.;
-const ARC_RADIUS: f64 = 82.;
+const ARC_RADIUS: f64 = 94.;
 const ARC_HALF_ANGLE: f64 = std::f64::consts::PI / 9.;
 const ARC_PICK_RADIUS: f64 = 15.;
+const EDGE_ON_INCIDENCE: f64 = 0.18;
 
-/// Unit vectors in the camera plane. The tangent points toward a positive rotation.
+/// Orthonormal basis of the world-space circle perpendicular to its rotation axis.
+#[derive(Clone, Copy)]
 struct RotationArc {
     radial: Vec3,
     tangent: Vec3,
@@ -25,8 +27,8 @@ impl RotationArc {
         (self.radial * angle.cos() + self.tangent * angle.sin()) * ARC_RADIUS
     }
 
-    fn points(&self) -> [Vec3; 9] {
-        std::array::from_fn(|i| self.offset((i as f64 / 4. - 1.) * ARC_HALF_ANGLE))
+    fn points(&self) -> [Vec3; 13] {
+        std::array::from_fn(|i| self.offset((i as f64 / 4. - 2.) * ARC_HALF_ANGLE))
     }
 }
 
@@ -44,6 +46,10 @@ pub(crate) struct MoveHandles {
     up: Vec3,
     world_per_point: f64,
     directions: [Vec3; 3],
+    camera: Camera,
+    vp: Mat4,
+    size: [f64; 2],
+    arcs: [Option<RotationArc>; 3],
 }
 
 impl ModelHandle {
@@ -96,7 +102,22 @@ impl Viewport {
             let overlaps = directions[..i].iter().any(|previous| projected.dot(*previous) > 0.94);
             directions[i] = if overlaps { -projected } else { projected };
         }
-        Some(MoveHandles { center, screen, right, up, world_per_point, directions })
+        let mut handles = MoveHandles {
+            center,
+            screen,
+            right,
+            up,
+            world_per_point,
+            directions,
+            camera: self.camera,
+            vp,
+            size: [self.metrics.width_points, self.metrics.height_points],
+            arcs: [None; 3],
+        };
+        for i in 0..3 {
+            handles.arcs[i] = handles.choose_arc(i);
+        }
+        Some(handles)
     }
 }
 
@@ -115,46 +136,97 @@ impl MoveHandles {
         [self.screen[0] + offset.dot(self.right), self.screen[1] - offset.dot(self.up)]
     }
 
-    fn rotation_sense(&self, axis: Vec3) -> f64 {
-        if axis.dot(self.right.cross(self.up)) < -1e-6 { -1. } else { 1. }
+    /// Project the actual 3D ring into the same point-sized camera plane as the translation arrows.
+    fn projected_offset(&self, offset: Vec3) -> Option<Vec3> {
+        let [x, y] = project(self.vp, self.center + offset * self.world_per_point, self.size)?;
+        Some(self.right * (x - self.screen[0]) - self.up * (y - self.screen[1]))
     }
 
-    /// Keep each arc near its matching axis, with distinct touch targets even when
-    /// two projected axes coincide. Fit three equally spaced sectors to the three
-    /// arrow bearings, preserving their order around the center.
-    fn rotation_arcs(&self) -> [RotationArc; 3] {
-        let bearings = self.directions.map(|dir| {
-            let tip = self.tip_offset(dir);
-            tip.dot(self.up).atan2(tip.dot(self.right))
+    /// Choose a visible section of each circle. Score clearance to existing handles and
+    /// projected length so even an edge-on ring has a distinct, draggable segment.
+    fn choose_arc(&self, index: usize) -> Option<RotationArc> {
+        let axis = AXES[index].0;
+        let u = AXES[(index + 1) % 3].0;
+        let v = axis.cross(u);
+        let (_, ray) = self.camera.ray(self.screen[0], self.screen[1], self.size[0], self.size[1]);
+        let existing = self.arcs.map(|arc| {
+            let arc = arc?;
+            let [a, b, c] = [-2., 0., 1.].map(|a| self.projected_offset(arc.offset(a * ARC_HALF_ANGLE)));
+            Some([a?, b?, c?])
         });
-        let [x, y, z] = bearings;
-        let winding = (y - x).sin() + (z - y).sin() + (x - z).sin();
-        let step = (std::f64::consts::TAU / 3.).copysign(winding);
-        let aligned = [x, y - step, z + step];
-        let first = aligned.map(f64::sin).iter().sum::<f64>().atan2(aligned.map(f64::cos).iter().sum());
-        std::array::from_fn(|i| {
-            let (s, c) = (first + step * i as f64).sin_cos();
-            RotationArc { radial: self.right * c + self.up * s, tangent: (self.up * c - self.right * s) * self.rotation_sense(AXES[i].0) }
-        })
+        let mut best = None;
+        let mut best_score = f64::NEG_INFINITY;
+        for bearing in 0..16 {
+            let (s, c) = (f64::from(bearing) * std::f64::consts::TAU / 16.).sin_cos();
+            let radial = u * c + v * s;
+            let arc = RotationArc { radial, tangent: axis.cross(radial) };
+            let offsets = [-2., 0., 1.].map(|a| arc.offset(a * ARC_HALF_ANGLE));
+            // Edge-on, both halves project to the same line. Draw and pick the near half.
+            if ray.dot(axis).abs() < EDGE_ON_INCIDENCE && offsets.iter().any(|p| p.dot(ray) >= 0.) {
+                continue;
+            }
+            let [Some(tail), Some(mid), Some(tip)] = offsets.map(|p| self.projected_offset(p)) else { continue };
+            let mut clearance = f64::INFINITY;
+            for p in [tail, mid, tip] {
+                clearance = clearance.min(p.len() - CENTER_RADIUS);
+                for direction in self.directions {
+                    let end = self.tip_offset(direction);
+                    let d = if direction == Vec3::ZERO { p.dist(end) } else { p.dist_to_segment(direction * 18., end) };
+                    clearance = clearance.min(d);
+                }
+                for &[a, b, c] in existing.iter().flatten() {
+                    clearance = clearance.min(p.dist_to_segment(a, b)).min(p.dist_to_segment(b, c));
+                }
+            }
+            let score = clearance.min(40.) + mid.dist(tip).min(mid.dist(tail) * 0.5);
+            if score > best_score + 1e-6 {
+                best = Some(arc);
+                best_score = score;
+            }
+        }
+        best
     }
 
-    /// Increment about the visible pivot in the direction indicated by the arrowhead.
-    /// A stroke through the pivot has no defined winding.
+    /// Map a contact back into the physical rotation plane. Viewed nearly edge-on,
+    /// intersect the visible side of the coaxial cylinder instead of dividing by
+    /// a near-zero ray/plane incidence.
+    fn rotation_radius(&self, axis: Vec3, edge_on: bool, p: [f64; 2]) -> Option<Vec3> {
+        let (eye, ray) = self.camera.ray(p[0], p[1], self.size[0], self.size[1]);
+        let origin = (eye - self.center) / self.world_per_point;
+        if edge_on {
+            let perpendicular = |v: Vec3| v - axis * v.dot(axis);
+            let dir = perpendicular(ray).normalized()?;
+            let o = perpendicular(origin);
+            let closest = o - dir * o.dot(dir);
+            let depth = (ARC_RADIUS * ARC_RADIUS - closest.dot(closest)).max(0.).sqrt();
+            (closest - dir * depth).normalized()
+        } else {
+            let incidence = ray.dot(axis);
+            if incidence.abs() < 1e-6 {
+                return None;
+            }
+            let radius = origin - ray * (origin.dot(axis) / incidence);
+            (radius.len() >= CENTER_RADIUS).then_some(radius)
+        }
+    }
+
     pub(crate) fn rotation_delta(&self, key: &str, from: [f64; 2], to: [f64; 2]) -> Option<f64> {
         let index = ROTATIONS.iter().position(|k| *k == key)?;
-        let offset = |p: [f64; 2]| self.right * (p[0] - self.screen[0]) - self.up * (p[1] - self.screen[1]);
-        let a = offset(from);
-        let b = offset(to);
-        if Vec3::ZERO.dist_to_segment(a, b) < CENTER_RADIUS {
+        let axis = AXES[index].0;
+        let (_, ray) = self.camera.ray(self.screen[0], self.screen[1], self.size[0], self.size[1]);
+        let edge_on = ray.dot(axis).abs() < EDGE_ON_INCIDENCE;
+        let a = self.rotation_radius(axis, edge_on, from)?;
+        let b = self.rotation_radius(axis, edge_on, to)?;
+        if !edge_on && Vec3::ZERO.dist_to_segment(a, b) < CENTER_RADIUS {
             return None;
         }
-        let angle = a.cross(b).dot(self.right.cross(self.up)).atan2(a.dot(b)).to_degrees() * self.rotation_sense(AXES[index].0);
+        let angle = a.cross(b).dot(axis).atan2(a.dot(b)).to_degrees();
         angle.is_finite().then_some(angle)
     }
 
     pub(crate) fn tip_for(&self, parameter: &str) -> Option<[f64; 2]> {
         if let Some(index) = ROTATIONS.iter().position(|key| *key == parameter) {
-            return Some(self.screen_point(self.rotation_arcs()[index].offset(0.)));
+            return Some(self.screen_point(self.projected_offset(self.arcs[index]?.offset(0.))?));
         }
         let index = AXES.iter().position(|(_, key)| *key == parameter)?;
         Some(self.screen_point(self.tip_offset(self.directions[index])))
@@ -163,10 +235,11 @@ impl MoveHandles {
     pub(crate) fn positions(&self) -> Value {
         let [x, y, z] = self.directions.map(|direction| self.screen_point(self.tip_offset(direction)));
         let mut points = json!({"center":self.screen, "x":x, "y":y, "z":z});
-        for (key, arc) in ROTATIONS.into_iter().zip(self.rotation_arcs()) {
-            let anchor = self.screen_point(arc.offset(0.));
+        for (key, arc) in ROTATIONS.into_iter().zip(self.arcs) {
+            let Some(arc) = arc else { continue };
+            let Some(anchor) = self.projected_offset(arc.offset(0.)).map(|p| self.screen_point(p)) else { continue };
             let mut bounds = [anchor[0], anchor[1], anchor[0], anchor[1]];
-            for offset in arc.points() {
+            for offset in arc.points().into_iter().filter_map(|p| self.projected_offset(p)) {
                 let [x, y] = self.screen_point(offset);
                 bounds = [
                     bounds[0].min(x - ARC_PICK_RADIUS),
@@ -176,7 +249,7 @@ impl MoveHandles {
                 ];
             }
             points[key] = json!(anchor);
-            points[format!("{key}_positive")] = json!(self.screen_point(arc.offset(ARC_HALF_ANGLE)));
+            points[format!("{key}_positive")] = json!(self.projected_offset(arc.offset(ARC_HALF_ANGLE)).map(|p| self.screen_point(p)));
             points[format!("{key}_bounds")] = json!(bounds);
         }
         points
@@ -192,8 +265,9 @@ impl MoveHandles {
             let distance = if direction == Vec3::ZERO { relative.dist(tip) } else { relative.dist_to_segment(direction * 18., tip) };
             (distance <= 16.).then_some((MoveGrip::Axis(normal, parameter), distance))
         });
-        let rotations = AXES.into_iter().zip(ROTATIONS).zip(self.rotation_arcs()).filter_map(|(((normal, _), key), arc)| {
-            let distance = arc.points().windows(2).map(|p| relative.dist_to_segment(p[0], p[1])).fold(f64::INFINITY, f64::min);
+        let rotations = AXES.into_iter().zip(ROTATIONS).zip(self.arcs).filter_map(|(((normal, _), key), arc)| {
+            let points = arc?.points().map(|p| self.projected_offset(p));
+            let distance = points.windows(2).filter_map(|p| Some(relative.dist_to_segment(p[0]?, p[1]?))).fold(f64::INFINITY, f64::min);
             (distance <= ARC_PICK_RADIUS).then_some((MoveGrip::Rotate(normal, key), distance))
         });
         axes.chain(rotations).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(grip, _)| grip)
@@ -221,14 +295,16 @@ impl MoveHandles {
                 scene.lines.push(line(vec![world(base + side * 6.), tip, world(base - side * 6.)]));
             }
         }
-        for (arc, color) in self.rotation_arcs().into_iter().zip(Palette::DEFAULT.axes) {
+        for (arc, color) in self.arcs.into_iter().zip(Palette::DEFAULT.axes) {
+            let Some(arc) = arc else { continue };
             let line = |points| SceneLine { points, color, alpha: 1., width: 3.5 * scale, on_top: true };
             scene.lines.push(line(arc.points().into_iter().map(world).collect()));
-            let tip = arc.offset(ARC_HALF_ANGLE);
-            let radial = tip / ARC_RADIUS;
-            let tangent = arc.tangent * ARC_HALF_ANGLE.cos() - arc.radial * ARC_HALF_ANGLE.sin();
-            let base = tip - tangent * 8.;
-            scene.lines.push(line(vec![world(base + radial * 5.), world(tip), world(base - radial * 5.)]));
+            let Some(tip) = self.projected_offset(arc.offset(ARC_HALF_ANGLE)) else { continue };
+            let Some(prev) = self.projected_offset(arc.offset(ARC_HALF_ANGLE - 0.01)) else { continue };
+            let Some(direction) = (tip - prev).normalized() else { continue };
+            let side = self.right * direction.dot(self.up) - self.up * direction.dot(self.right);
+            let base = tip - direction * 9.;
+            scene.lines.push(line(vec![world(base + side * 5.), world(tip), world(base - side * 5.)]));
         }
         scene.lines.push(SceneLine { points: ring(Vec3::ZERO, 8.), color: Palette::DEFAULT.edge, alpha: 1., width: 5. * scale, on_top: true });
         scene.lines.push(SceneLine { points: ring(Vec3::ZERO, 8.), color: Palette::DEFAULT.body, alpha: 1., width: 2. * scale, on_top: true });

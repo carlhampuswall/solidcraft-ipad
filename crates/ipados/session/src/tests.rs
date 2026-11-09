@@ -9586,6 +9586,78 @@ fn body_move_handles_keep_depth_and_overlapping_axes_reachable() {
 }
 
 #[test]
+fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
+    use crate::move_handles::MoveGrip;
+    use solidcraft_render::StandardView;
+
+    let (adapter, mut view) = proof();
+    let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
+    let edit = adapter.begin_model(755, Some("solid.move"), None, &[Sel::Body { name }]).unwrap();
+    let pivot = edit.handle.as_ref().unwrap().point();
+    view.begin_model(edit).unwrap();
+    for (standard, fov, yaw_offset, pitch_offset) in [
+        (StandardView::Iso, 0., 0., 0.),
+        (StandardView::Iso, 0.75, 0., 0.),
+        (StandardView::Front, 0., 0., 0.),
+        (StandardView::Top, 0., 0., 0.),
+        (StandardView::Front, 0., 0.002, -0.004),
+    ] {
+        view.camera.set_view(standard);
+        view.camera.yaw += yaw_offset;
+        view.camera.pitch += pitch_offset;
+        view.camera.fov = fov;
+        view.camera.target = pivot + Vec3::new(4., -7., 3.);
+        view.changed();
+        let handles = view.move_handles().unwrap();
+        let positions = handles.positions();
+        let mut scene = solidcraft_render::Scene::default();
+        handles.draw(&mut scene, view.metrics.scale);
+        let separation = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
+        for ((axis, key), color) in
+            [(Vec3::X, "rotate_x"), (Vec3::Y, "rotate_y"), (Vec3::Z, "rotate_z")].into_iter().zip(solidcraft_engine::view::Palette::DEFAULT.axes)
+        {
+            let start: [f64; 2] = serde_json::from_value(positions[key].clone()).unwrap();
+            let tip: [f64; 2] = serde_json::from_value(positions[format!("{key}_positive")].clone()).unwrap();
+            let arc = scene
+                .lines
+                .iter()
+                .find(|line| line.color == color && line.points.len() > 3 && line.points.iter().any(|p| separation(point(&view, *p), start) < 1e-6))
+                .unwrap();
+            let anchor = arc.points.iter().find(|p| separation(point(&view, **p), start) < 1e-6).unwrap();
+            let radial = *anchor - pivot;
+            for p in &arc.points {
+                let offset = *p - pivot;
+                assert!(
+                    axis.dot(offset).abs() < 1e-7 && (offset.len() - radial.len()).abs() < 1e-7,
+                    "{key} arrow must lie on its physical orbit, view={standard:?}"
+                );
+            }
+            let (sin, cos) = 20_f64.to_radians().sin_cos();
+            let rhs = point(&view, pivot + radial * cos + axis.cross(radial) * sin);
+            assert!(separation(tip, rhs) < 1e-6, "{key} arrow points away from +20 degrees, view={standard:?}");
+            assert!(arc.points.iter().any(|p| separation(point(&view, *p), tip) < 1e-6));
+            assert_eq!(handles.hit(start), Some(MoveGrip::Rotate(axis, key)), "{key} anchor, view={standard:?}");
+            let head = scene
+                .lines
+                .iter()
+                .filter(|line| line.color == color)
+                .find_map(|line| {
+                    let [left, peak, right] = line.points.as_slice() else { return None };
+                    (separation(point(&view, *peak), tip) < 1e-6).then(|| (point(&view, *left), point(&view, *right)))
+                })
+                .unwrap();
+            let (sin, cos) = 20.1_f64.to_radians().sin_cos();
+            let next = point(&view, pivot + radial * cos + axis.cross(radial) * sin);
+            let heading = [tip[0] - (head.0[0] + head.1[0]) * 0.5, tip[1] - (head.0[1] + head.1[1]) * 0.5];
+            assert!(heading[0] * (next[0] - tip[0]) + heading[1] * (next[1] - tip[1]) > 0., "{key} arrowhead points backwards, view={standard:?}");
+            let advance = handles.rotation_delta(key, start, rhs).unwrap();
+            let reverse = handles.rotation_delta(key, rhs, start).unwrap();
+            assert!((advance - 20.).abs() < 0.1 && (reverse + 20.).abs() < 0.1, "{key} view={standard:?}, forward={advance}, reverse={reverse}");
+        }
+    }
+}
+
+#[test]
 fn body_rotation_grips_preview_signed_angles_without_changing_translation() {
     let (adapter, mut view) = proof();
     let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
@@ -9608,17 +9680,11 @@ fn body_rotation_grips_preview_signed_angles_without_changing_translation() {
         let key = format!("rotate_{axis}");
         let grips = &view.diagnostic()["move_handles"];
         let position = |k: &str| serde_json::from_value::<[f64; 2]>(grips[k].clone()).unwrap();
-        let start = position(&key);
+        let anchor = position(&key);
         let positive = position(&format!("{key}_positive"));
-        let end = if reverse {
-            // Reflect the positive arc endpoint across its initial radius.
-            let [cx, cy] = position("center");
-            let (x, y) = (start[0] - cx, start[1] - cy);
-            let dot = (x * (positive[0] - cx) + y * (positive[1] - cy)) / (x * x + y * y);
-            [cx + 2. * x * dot - (positive[0] - cx), cy + 2. * y * dot - (positive[1] - cy)]
-        } else {
-            positive
-        };
+        // The same projected stroke traversed backwards gives the opposite turn,
+        // including when the perspective orbit is elliptical on screen.
+        let (start, end) = if reverse { (positive, anchor) } else { (anchor, positive) };
         for (phase, p, time) in [(InputPhase::Began, start, 1.), (InputPhase::Moved, end, 2.), (InputPhase::Ended, end, 3.)] {
             let mut event = sample(&view, source, phase, 91, p, time);
             event.display_preview = true;
