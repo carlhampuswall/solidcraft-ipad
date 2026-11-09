@@ -15,12 +15,14 @@ use crate::{
     move_handles::MoveGrip,
 };
 
-fn model_drag_plane(handle: &ModelHandle, camera: &Camera, view_plane: bool) -> Option<Plane> {
-    if view_plane {
-        let (x, y, _) = camera.basis();
-        Some(Plane { origin: handle.point(), x, y })
-    } else {
-        handle.interaction_plane(camera)
+fn model_drag_plane(handle: &ModelHandle, camera: &Camera, drag: Option<MoveDrag>) -> Option<Plane> {
+    match drag {
+        Some(MoveDrag::Translate { plane: Some(plane), .. }) => Some(Plane { origin: handle.point(), ..plane }),
+        Some(_) => {
+            let (x, y, _) = camera.basis();
+            Some(Plane { origin: handle.point(), x, y })
+        }
+        None => handle.interaction_plane(camera),
     }
 }
 
@@ -152,7 +154,7 @@ pub(crate) enum EditState {
 }
 #[derive(Clone, Copy)]
 enum MoveDrag {
-    Free(Vec3),
+    Translate { base: Vec3, plane: Option<Plane> },
     Rotate { grip: &'static str, previous: [f64; 2], radius: Option<Vec3> },
 }
 
@@ -768,7 +770,8 @@ impl Viewport {
                 let local = q.map(|v| v / self.metrics.scale);
                 let Some(grip) = self.move_handles().and_then(|arrows| arrows.hit(local)) else { return false };
                 match grip {
-                    MoveGrip::Free => move_drag = Some(MoveDrag::Free(translation)),
+                    MoveGrip::Free => move_drag = Some(MoveDrag::Translate { base: translation, plane: None }),
+                    MoveGrip::Plane(plane) => move_drag = Some(MoveDrag::Translate { base: translation, plane: Some(plane) }),
                     MoveGrip::Axis(normal, parameter) => {
                         h.normal = normal;
                         h.parameter = parameter.into();
@@ -795,7 +798,7 @@ impl Viewport {
                     return false;
                 }
             }
-            let Some(mut plane) = model_drag_plane(&h, &self.camera, move_drag.is_some()) else {
+            let Some(mut plane) = model_drag_plane(&h, &self.camera, move_drag) else {
                 return false;
             };
             if h.translation.is_some() {
@@ -894,7 +897,7 @@ impl Viewport {
                 let Some(h) = self.modelling.as_ref().and_then(|e| e.handle.as_ref()) else {
                     return;
                 };
-                let Some(mut plane) = model_drag_plane(h, &self.camera, d.move_drag.is_some()) else {
+                let Some(mut plane) = model_drag_plane(h, &self.camera, d.move_drag) else {
                     return;
                 };
                 if h.translation.is_some() {
@@ -924,7 +927,7 @@ impl Viewport {
                 {
                     d.anchor_radius = h.distance;
                     match &mut d.move_drag {
-                        Some(MoveDrag::Free(base)) => {
+                        Some(MoveDrag::Translate { base, .. }) => {
                             if let Some(translation) = h.translation {
                                 *base = translation;
                             }
@@ -971,7 +974,7 @@ impl Viewport {
                 ToolOperation::Modelling { params, .. } => {
                     let Some(edit) = &mut self.modelling else { return };
                     let Some(handle) = &mut edit.handle else { return };
-                    if let Some(MoveDrag::Free(base)) = d.move_drag {
+                    if let Some(MoveDrag::Translate { base, .. }) = d.move_drag {
                         let delta = world - d.anchor;
                         let translation = base
                             + plane.x * quantize(delta.dot(plane.x), self.drag_step_mm)

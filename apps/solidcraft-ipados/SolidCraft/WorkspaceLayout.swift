@@ -478,12 +478,13 @@ struct MoveHandlePlacement {
             CGRect(x: min(origin.x, tip.x), y: min(origin.y, tip.y),
                    width: abs(origin.x - tip.x), height: abs(origin.y - tip.y)).insetBy(dx: -17, dy: -17)
         }
-        // Rust publishes each arc's hit bounds with its projected handle.
-        let arcs: [CGRect] = ["rotate_x_bounds", "rotate_y_bounds", "rotate_z_bounds"].compactMap { key in
-            guard let b = points[key], b.count == 4, b.allSatisfy(\.isFinite), b[2] > b[0], b[3] > b[1] else { return nil }
+        // The viewport publishes hit bounds for each rotation arc and visible plane pad.
+        let regions: [CGRect] = points.keys.sorted().compactMap { key in
+            guard key.hasSuffix("_bounds"), let b = points[key], b.count == 4, b.allSatisfy(\.isFinite),
+                  b[2] > b[0], b[3] > b[1] else { return nil }
             return CGRect(x: viewport.minX + b[0], y: viewport.minY + b[1], width: b[2] - b[0], height: b[3] - b[1])
         }
-        grips = shafts + arcs
+        grips = shafts + regions
     }
 
     func controlFrame(at anchor: CGPoint, size: CGSize, bounds: CGRect, obstacles: [CGRect]) -> CGRect? {

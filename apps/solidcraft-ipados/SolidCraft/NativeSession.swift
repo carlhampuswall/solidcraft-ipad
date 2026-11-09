@@ -1309,6 +1309,7 @@ final class NativeSession {
         case drag([Double], [Double])
         case bodyTap([Double], count: UInt32)
         case dragMoveCenter
+        case dragMoveXY
         case dragMoveX
         case dragRotate(String)
     }
@@ -1344,6 +1345,12 @@ final class NativeSession {
                     }
                     first = center
                     last = [center[0] + 32, center[1] - 21]
+                case .dragMoveXY:
+                    guard let grip = report.move_handles?["plane_xy"], grip.count == 2 else {
+                        throw BridgeError(code: "body_move_check", message: "Missing XY plane handle")
+                    }
+                    first = grip
+                    last = [grip[0] + 32, grip[1] + 8]
                 case .dragMoveX:
                     guard let center = report.move_handles?["center"], let x = report.move_handles?["x"],
                           center.count == 2, x.count == 2, hypot(x[0] - center[0], x[1] - center[1]) > 5 else {
@@ -1404,10 +1411,12 @@ final class NativeSession {
         }
     }
 
-    /// Orbit the disposable orthographic box with one finger. Recover each grip's initial
-    /// world location in its axis plane, then independently project it after every move.
+    typealias MoveOrbitMeasurements = (rotationProjectionError: Double, axisRadiusChange: Double)
+
+    /// Orbit the disposable box through an X/Y overlap. Compare the translation tips'
+    /// screen radii and independently project the rotation grips after each finger event.
     func developmentMoveOrbit(boxSize: [Double], clearCanvasPoints: [CGPoint],
-                              completion: @escaping (Result<Double, BridgeError>) -> Void) {
+                              completion: @escaping (Result<MoveOrbitMeasurements, BridgeError>) -> Void) {
         let error = { (message: String) in BridgeError(code: "move_orbit_check", message: message) }
         guard boxSize.count == 3, alive, let ticket = lifecycle.ticket else { completion(.failure(error("Missing orbit fixture"))); return }
         display.async { [weak self, state, lifecycle] in
@@ -1449,18 +1458,24 @@ final class NativeSession {
                         }
                     }
                 }
-                guard let start = clearCanvasPoints.first(where: { !box.insetBy(dx: -8, dy: -8).contains($0) }) else {
+                guard let start = clearCanvasPoints.first(where: { $0.y > 100 && !box.insetBy(dx: -8, dy: -8).contains($0) }) else {
                     throw error("No clear canvas beside the projected fixture")
                 }
-                let dx: CGFloat = start.x < metrics.width_points / 2 ? 120 : -120
-                let dy: CGFloat = start.y < metrics.height_points / 2 ? 24 : -24
+                func axisRadius(_ key: String, _ frame: BridgeState.ViewportReport) throws -> Double {
+                    let center = try point(frame.move_handles?["center"]), tip = try point(frame.move_handles?[key])
+                    return hypot(tip.x - center.x, tip.y - center.y)
+                }
+                let axes = try ["x", "y", "z"].map { key in (key, try axisRadius(key, initial)) }
+                let dx: CGFloat = start.x < metrics.width_points / 2 ? 54 : -54
                 var report = initial
                 var maxError = 0.0
+                var radiusChange = 0.0
+                var crossedAlignment = false
                 let time = ProcessInfo.processInfo.systemUptime
-                for step in 0...9 {
-                    let fraction = Double(min(step, 8)) / 8
-                    let x = start.x + dx * fraction, y = start.y + dy * fraction
-                    var sample = InputSample(source: .finger, phase: step == 0 ? .began : step == 9 ? .ended : .moved, id: 9420,
+                for step in 0...17 {
+                    let fraction = Double(min(step, 16)) / 16
+                    let x = start.x + dx * fraction, y = start.y - 96 * fraction
+                    var sample = InputSample(source: .finger, phase: step == 0 ? .began : step == 17 ? .ended : .moved, id: 9420,
                         x_points: x, y_points: y, x_pixels: x * metrics.scale, y_pixels: y * metrics.scale, scale: metrics.scale,
                         timestamp: time + Double(step) / 60, pressure: nil, altitude: nil, geometry_revision: report.geometry_revision,
                         consumed: false, shift: false, button: 0, scroll: 0)
@@ -1471,6 +1486,14 @@ final class NativeSession {
                     guard report.geometry_revision == initial.geometry_revision, report.document_id == initial.document_id,
                           report.selection == initial.selection, report.model_token == initial.model_token,
                           report.model_handle_held != true, report.preview == initial.preview else { throw error("Orbit changed the Move draft") }
+                    // At zero pitch in this quadrant, +X and +Y point in the same screen direction.
+                    if let pitch = report.camera?.pitch, let yaw = report.camera?.yaw, abs(pitch) < 0.03,
+                       (-Double.pi / 2..<0).contains(yaw) { crossedAlignment = true }
+                    for (axis, initialRadius) in axes {
+                        let change = abs(try axisRadius(axis, report) - initialRadius)
+                        guard change < 0.5 else { throw error("\(axis) translation tip changed radius by \(change) at step \(step)") }
+                        radiusChange = max(radiusChange, change)
+                    }
                     for (key, world) in anchors {
                         let expected = try project(world), actual = try point(report.move_handles?[key])
                         let distance = hypot(actual.x - expected.x, actual.y - expected.y)
@@ -1478,8 +1501,10 @@ final class NativeSession {
                         maxError = max(maxError, distance)
                     }
                 }
-                guard let yaw = report.camera?.yaw, abs(yaw - initialYaw) > 0.3 else { throw error("Finger drag did not orbit the camera") }
-                let final = report, deviation = maxError
+                guard let yaw = report.camera?.yaw, abs(yaw - initialYaw) > 0.3, crossedAlignment else {
+                    throw error("Finger orbit did not reach the X/Y overlap")
+                }
+                let final = report, deviation = (maxError, radiusChange)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.alive, lifecycle.accepts(ticket) else { return }
                     self.selectionCheckFrame = (final, { result in completion(result.map { _ in deviation }) })

@@ -5018,10 +5018,11 @@ private extension FoundationController {
         let run = ProcessInfo.processInfo.arguments.first { $0.hasPrefix("--body-move-run=") } ?? ""
         let original = "Move block"
         let size: [Double] = [rotate ? 32 : 20, 20, 20]
-        var orbitProjectionError: Double?
+        var orbitMeasurements: NativeSession.MoveOrbitMeasurements?
         var captures: [String] = []
         var finished = false
         var translation = ""
+        var planeOffsets: [String: String] = [:]
         var draggedAngles: [String: Double] = [:]
         var firstTurn: PresentationJSON?
         var stage = "setup"
@@ -5031,7 +5032,11 @@ private extension FoundationController {
             var report: [String: Any] = ["passed": problem == nil, "failure": problem ?? "", "stage": stage, "run_id": run,
                 "candidate": Bundle.main.object(forInfoDictionaryKey: "SolidCraftCandidate") as? String ?? "",
                 "translation_x": translation, "dragged_angles_deg": draggedAngles, "screenshots": captures, "library_project_untouched": session.currentProject == nil]
-            if let orbitProjectionError { report["orbit_max_grip_error_points"] = orbitProjectionError }
+            if !planeOffsets.isEmpty { report["xy_drag_mm"] = planeOffsets }
+            if let orbitMeasurements {
+                report["orbit_max_grip_error_points"] = orbitMeasurements.rotationProjectionError
+                report["orbit_max_axis_radius_change_points"] = orbitMeasurements.axisRadiusChange
+            }
             do { try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys, .prettyPrinted])
                 .write(to: directory.appendingPathComponent("body-move-check.json"), options: .atomic) }
             catch { NSLog("Body move report failed: %@", String(describing: error)) }
@@ -5125,6 +5130,23 @@ private extension FoundationController {
                 }
             }
         }
+        func dragPlane(_ form: ModellingInspector) {
+            guard rotate else { dragAxis(form); return }
+            let before = form.params
+            session.developmentGesture(.dragMoveXY, source: .finger) { result in
+                if case .failure(let error) = result { finish(error.description); return }
+                wait("XY plane drag", until: {
+                    guard case .string(let x0) = before["translate_x"], case .string(let y0) = before["translate_y"],
+                          case .string(let z0) = before["translate_z"], case .string(let x) = form.params["translate_x"],
+                          case .string(let y) = form.params["translate_y"], case .string(let z) = form.params["translate_z"],
+                          x != x0, y != y0, z == z0,
+                          form.params["copy"] == .bool(true), form.handleEntryEnabled, self.canvas.displayingPreview,
+                          !self.session.toolActivityInFlight else { return false }
+                    planeOffsets = ["x_before": x0, "x_after": x, "y_before": y0, "y_after": y, "z_before": z0, "z_after": z]
+                    return true
+                }) { capture("plane"); dragAxis(form) }
+            }
+        }
         func dragCenter(_ form: ModellingInspector) {
             let axes = ["translate_x", "translate_y", "translate_z"]
             let before = form.params
@@ -5133,7 +5155,7 @@ private extension FoundationController {
                 wait("Free Pencil drag", until: {
                     axes.filter { form.params[$0] != before[$0] }.count >= 2 && form.handleEntryEnabled &&
                         self.canvas.displayingPreview && self.modelValueButton.isHidden && !self.session.toolActivityInFlight
-                }) { dragAxis(form) }
+                }) { dragPlane(form) }
             }
         }
         func orbit(_ form: ModellingInspector, then next: @escaping () -> Void) {
@@ -5150,7 +5172,7 @@ private extension FoundationController {
                 case .success(let deviation):
                     guard self.modellingInspector === form, form.params == initial, self.state?.selection.first?.name == original,
                           self.state?.modelling?.timeline.count == 1 else { finish("Orbit edited the selected body"); return }
-                    orbitProjectionError = deviation
+                    orbitMeasurements = deviation
                     capture("orbit")
                     let orbited = self.canvas.cameraEpoch
                     self.session.command("view.isometric") { result in

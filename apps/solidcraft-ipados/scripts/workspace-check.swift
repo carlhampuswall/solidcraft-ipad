@@ -641,7 +641,8 @@ struct WorkspaceChecks {
         try require(ModelValuePlacement.resolve(anchor: .zero, size: CGSize(width: 100, height: 48), bounds: .zero, obstacles: []) == nil, "collapsed viewport exposes a value chip")
         let movePoints: [String: [Double]] = [
             "center": [200, 200], "x": [258, 200], "y": [200, 142], "z": [159, 241],
-            "rotate_x_bounds": [254, 177, 300, 223], "rotate_y_bounds": [137, 104, 190, 155], "rotate_z_bounds": [138, 247, 192, 291]
+            "rotate_x_bounds": [254, 177, 300, 223], "rotate_y_bounds": [137, 104, 190, 155], "rotate_z_bounds": [138, 247, 192, 291],
+            "plane_xy_bounds": [213, 172, 231, 189], "plane_yz_bounds": [174, 177, 193, 195], "plane_zx_bounds": [201, 213, 218, 229]
         ]
         let panels = [CGRect(x: 275, y: 30, width: 115, height: 340), CGRect(x: 0, y: 150, width: 140, height: 130)]
         guard let move = MoveHandlePlacement(points: movePoints, viewport: viewport),
@@ -660,7 +661,7 @@ struct WorkspaceChecks {
                                             bounds: viewport, obstacles: panels + [copy]) else {
             throw NSError(domain: "WorkspaceChecks", code: 1, userInfo: [NSLocalizedDescriptionKey: "Rotation angle control is unreachable"])
         }
-        try require(move.grips.count == 6 && !(panels + move.grips + [copy]).contains(where: { angle.intersects($0) }),
+        try require(move.grips.count == 9 && !(panels + move.grips + [copy]).contains(where: { angle.intersects($0) }),
                     "Angle entry covers another grip or control")
         let finishBounds = CGRect(x: 8, y: 8, width: 784, height: 584)
         for anchor in [CGPoint(x: 400, y: 300), CGPoint(x: 15, y: 15), CGPoint(x: 785, y: 585)] {

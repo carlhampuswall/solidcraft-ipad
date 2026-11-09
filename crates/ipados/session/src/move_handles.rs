@@ -1,6 +1,6 @@
 //! Screen-sized translation and rotation grips at the moving body's world-space center.
 use serde_json::{Value, json};
-use solidcore_record::Vec3;
+use solidcore_record::{Plane, Vec3};
 use solidcraft_engine::{geom::prelude::*, view::Palette};
 use solidcraft_render::{Camera, Mat4, Rgb, Scene, SceneLine};
 
@@ -8,12 +8,16 @@ use crate::{Viewport, modelling::ModelHandle, picking::project};
 
 const AXES: [(Vec3, &str); 3] = [(Vec3::X, "translate_x"), (Vec3::Y, "translate_y"), (Vec3::Z, "translate_z")];
 const ROTATIONS: [&str; 3] = ["rotate_x", "rotate_y", "rotate_z"];
+const PLANES: [(Plane, &str); 3] = [(Plane::XY, "plane_xy"), (Plane::YZ, "plane_yz"), (Plane::XZ, "plane_zx")];
 const LENGTH: f64 = 58.;
+const AXIS_STEM_START: f64 = 33.;
 const CENTER_RADIUS: f64 = 12.;
 const ARC_RADIUS: f64 = 50.;
 const ARC_HALF_ANGLE: f64 = std::f64::consts::PI / 9.;
 const ARC_PICK_RADIUS: f64 = 15.;
 const EDGE_ON_INCIDENCE: f64 = 0.18;
+const PAD_INNER: f64 = 12.;
+const PAD_OUTER: f64 = 26.;
 
 /// Orthonormal basis of the world-space circle perpendicular to its rotation axis.
 #[derive(Clone, Copy)]
@@ -46,13 +50,13 @@ impl RotationArc {
         (angle - angle.clamp(-2. * ARC_HALF_ANGLE, ARC_HALF_ANGLE)).abs()
     }
 
-    fn arrowhead(&self) -> [Vec3; 3] {
-        let (s, c) = ARC_HALF_ANGLE.sin_cos();
-        let tip = self.offset(ARC_HALF_ANGLE);
+    fn arrowhead(&self, angle: f64) -> [Vec3; 3] {
+        let (s, c) = angle.sin_cos();
+        let tip = self.offset(angle);
         let tangent = self.tangent * c - self.radial * s;
         let side = tip / ARC_RADIUS;
-        let base = tip - tangent * 8.;
-        [base + side * 4.5, tip, base - side * 4.5]
+        let base = tip - tangent * (angle.signum() * 7.);
+        [base + side * 4., tip, base - side * 4.]
     }
 }
 
@@ -60,6 +64,7 @@ impl RotationArc {
 pub(crate) enum MoveGrip {
     Free,
     Axis(Vec3, &'static str),
+    Plane(Plane),
     Rotate(Vec3, &'static str),
 }
 
@@ -70,7 +75,6 @@ pub(crate) struct MoveHandles {
     up: Vec3,
     world_per_point: f64,
     directions: [Vec3; 3],
-    lengths: [f64; 3],
     camera: Camera,
     vp: Mat4,
     size: [f64; 2],
@@ -113,21 +117,14 @@ impl Viewport {
             return None;
         }
         let mut directions = [Vec3::ZERO; 3];
-        let mut lengths = [LENGTH; 3];
         for (i, (axis, _)) in AXES.into_iter().enumerate() {
             // End-on axes use a separate ring; dragging it upward increases depth.
             if axis.cross(back).len() < 0.1 {
                 continue;
             }
-            let projected = project(vp, center + axis * world_per_point, pixels)
+            directions[i] = project(vp, center + axis * world_per_point, pixels)
                 .and_then(|p| (right * (p[0] - pixel[0]) - up * (p[1] - pixel[1])).normalized())
                 .or_else(|| (axis - back * axis.dot(back)).normalized())?;
-            // Separate nearly coincident tips along the positive shafts. The extra
-            // length changes continuously as the camera orbits through alignment.
-            let alignment = directions[..i].iter().map(|previous| projected.dot(*previous)).fold(0., f64::max);
-            let overlap = ((alignment - 0.94) / 0.06).clamp(0., 1.);
-            lengths[i] += 24. * overlap * overlap * (3. - 2. * overlap);
-            directions[i] = projected;
         }
         Some(MoveHandles {
             center,
@@ -136,7 +133,6 @@ impl Viewport {
             up,
             world_per_point,
             directions,
-            lengths,
             camera: self.camera,
             vp,
             size: [self.metrics.width_points, self.metrics.height_points],
@@ -152,7 +148,7 @@ impl MoveHandles {
             let [x, y, z] = self.directions;
             -(x + y + z).normalized().unwrap_or(self.up) * 36.
         } else {
-            direction * self.lengths[index]
+            direction * LENGTH
         }
     }
 
@@ -164,6 +160,21 @@ impl MoveHandles {
     fn projected_offset(&self, offset: Vec3) -> Option<Vec3> {
         let [x, y] = project(self.vp, self.center + offset * self.world_per_point, self.size)?;
         Some(self.right * (x - self.screen[0]) - self.up * (y - self.screen[1]))
+    }
+
+    /// Pad bounds use the positive world axes. The XZ sketch frame points down
+    /// in its local Y direction, though its Move pad belongs above the X axis.
+    fn pad_corners(&self, plane: Plane) -> Option<[Vec3; 4]> {
+        let u = plane.x;
+        let v = if plane == Plane::XZ { -plane.y } else { plane.y };
+        let center = (u + v) * ((PAD_INNER + PAD_OUTER) * 0.5);
+        let [x, y] = self.screen_point(self.projected_offset(center)?);
+        let (_, ray) = self.camera.ray(x, y, self.size[0], self.size[1]);
+        (ray.dot(plane.normal()).abs() >= EDGE_ON_INCIDENCE).then(|| {
+            let start = (u + v) * PAD_INNER;
+            let side = PAD_OUTER - PAD_INNER;
+            [start, start + u * side, start + (u + v) * side, start + v * side]
+        })
     }
 
     /// Recover a radius in the rotation plane. Near an edge-on view a plane
@@ -232,6 +243,18 @@ impl MoveHandles {
     pub(crate) fn positions(&self) -> Value {
         let [x, y, z] = std::array::from_fn(|i| self.screen_point(self.tip_offset(i)));
         let mut points = json!({"center":self.screen, "x":x, "y":y, "z":z});
+        for (plane, key) in PLANES {
+            let Some(corners) = self.pad_corners(plane) else { continue };
+            let Some(anchor) = self.projected_offset((corners[0] + corners[2]) * 0.5) else { continue };
+            let [x, y] = self.screen_point(anchor);
+            let mut bounds = [x, y, x, y];
+            for p in corners.into_iter().filter_map(|p| self.projected_offset(p)) {
+                let [x, y] = self.screen_point(p);
+                bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
+            }
+            points[key] = json!([x, y]);
+            points[format!("{key}_bounds")] = json!(bounds);
+        }
         for (i, key) in ROTATIONS.into_iter().enumerate() {
             let arc = RotationArc::for_axis(i);
             let Some(anchor) = self.projected_offset(arc.offset(0.)).map(|p| self.screen_point(p)) else { continue };
@@ -257,14 +280,23 @@ impl MoveHandles {
         if relative.len() <= CENTER_RADIUS {
             return Some(MoveGrip::Free);
         }
-        for (i, (normal, parameter)) in AXES.into_iter().enumerate() {
-            if relative.dist(self.tip_offset(i)) < 6. {
-                return Some(MoveGrip::Axis(normal, parameter));
+        let tips: [Vec3; 3] = std::array::from_fn(|i| self.tip_offset(i));
+        let nearest = (0..tips.len()).min_by(|&a, &b| relative.dist(tips[a]).total_cmp(&relative.dist(tips[b])))?;
+        if relative.dist(tips[nearest]) < 6. {
+            // When two axes project to the very same tip, either wing of its
+            // chevron remains a target. Leave the drawn arrows on their bearings.
+            let mut selected = nearest;
+            if let Some(other) = (0..tips.len()).find(|&i| i != nearest && tips[i].dist(tips[nearest]) < 1e-5) {
+                let direction = self.directions[nearest];
+                let lateral = relative.dot(self.up) * direction.dot(self.right) - relative.dot(self.right) * direction.dot(self.up);
+                selected = if lateral > 0. { nearest.max(other) } else { nearest.min(other) };
             }
+            let (normal, parameter) = AXES[selected];
+            return Some(MoveGrip::Axis(normal, parameter));
         }
         let axes = AXES.into_iter().zip(self.directions).enumerate().filter_map(|(i, ((normal, parameter), direction))| {
             let tip = self.tip_offset(i);
-            let distance = if direction == Vec3::ZERO { relative.dist(tip) } else { relative.dist_to_segment(direction * 18., tip) };
+            let distance = if direction == Vec3::ZERO { relative.dist(tip) } else { relative.dist_to_segment(direction * AXIS_STEM_START, tip) };
             (distance <= 16.).then_some((MoveGrip::Axis(normal, parameter), distance))
         });
         let rotations = AXES.into_iter().zip(ROTATIONS).enumerate().filter_map(|(i, ((normal, _), key))| {
@@ -272,7 +304,28 @@ impl MoveHandles {
             let distance = points.windows(2).filter_map(|p| Some(relative.dist_to_segment(p[0]?, p[1]?))).fold(f64::INFINITY, f64::min);
             (distance <= ARC_PICK_RADIUS).then_some((MoveGrip::Rotate(normal, key), (distance - 0.25).max(0.)))
         });
-        rotations.chain(axes).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(grip, _)| grip)
+        let arrow = rotations.chain(axes).min_by(|a, b| a.1.total_cmp(&b.1));
+        // The arrow strokes are drawn above the pads. Only the stroke itself
+        // takes priority inside a pad, not its surrounding touch tolerance.
+        if let Some((grip, distance)) = arrow
+            && distance <= 1.75
+        {
+            return Some(grip);
+        }
+        let (eye, ray) = self.camera.ray(local[0], local[1], self.size[0], self.size[1]);
+        let origin = (eye - self.center) / self.world_per_point;
+        for (plane, _) in PLANES.into_iter().rev() {
+            let Some(corners) = self.pad_corners(plane) else { continue };
+            let Some(p) = plane.intersect_ray(origin, ray) else { continue };
+            let within = |edge: Vec3| {
+                let t = (p - corners[0]).dot(edge);
+                t >= 0. && t <= edge.dot(edge)
+            };
+            if within(corners[1] - corners[0]) && within(corners[3] - corners[0]) {
+                return Some(MoveGrip::Plane(plane));
+            }
+        }
+        arrow.map(|(grip, _)| grip)
     }
 
     pub(crate) fn draw(&self, scene: &mut Scene, scale: f64) {
@@ -285,7 +338,7 @@ impl MoveHandles {
                 })
                 .collect()
         };
-        // Paint both parts of each arrow's casing before its foreground so no
+        // Paint all parts of each arrow's casing before its foreground so no
         // dark seam divides the head and shaft.
         let stroke = |scene: &mut Scene, paths: &[Vec<Vec3>], color: Rgb, width: f64| {
             for (color, width) in [(Palette::DEFAULT.edge, width + 1.5), (color, width)] {
@@ -300,20 +353,27 @@ impl MoveHandles {
             vec![world(base + side * width), world(tip), world(base - side * width)]
         };
         let foreground = Palette::DEFAULT.background.0;
+        for (plane, _) in PLANES {
+            let Some([a, b, c, d]) = self.pad_corners(plane) else { continue };
+            let border = [a, b, c, d, a].map(world).to_vec();
+            let middle = vec![world((a + b) * 0.5), world((c + d) * 0.5)];
+            stroke(scene, &[border, middle], foreground, 1.75);
+        }
         for (i, direction) in self.directions.into_iter().enumerate() {
             let tip = self.tip_offset(i);
             if direction == Vec3::ZERO {
                 stroke(scene, &[ring(tip, 7.)], foreground, 2.5);
             } else {
-                let line = vec![world(direction * CENTER_RADIUS), world(tip)];
-                stroke(scene, &[line, arrowhead(tip, direction, 10., 5.)], foreground, 3.);
+                let line = vec![world(direction * AXIS_STEM_START), world(tip)];
+                stroke(scene, &[line, arrowhead(tip, direction, 9., 5.)], foreground, 3.5);
             }
         }
         for i in 0..3 {
             let arc = RotationArc::for_axis(i);
             let line = arc.points().map(world).to_vec();
-            let head = arc.arrowhead().map(world).to_vec();
-            stroke(scene, &[line, head], foreground, 2.5);
+            let reverse = arc.arrowhead(-2. * ARC_HALF_ANGLE).map(world).to_vec();
+            let forward = arc.arrowhead(ARC_HALF_ANGLE).map(world).to_vec();
+            stroke(scene, &[line, reverse, forward], foreground, 2.5);
         }
         stroke(scene, &[ring(Vec3::ZERO, 8.)], foreground, 2.5);
     }
