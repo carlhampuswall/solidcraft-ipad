@@ -194,6 +194,7 @@ pub(crate) struct Contacts {
     pub tool_revision: u64,
     pub radius_tool: bool,
     active_move_parameter: Option<(u64, String)>,
+    pub(crate) move_half_axis: Option<Vec3>,
     dismissed_model_token: Option<u64>,
     // Token and tap sequence allow native code to consume each request once.
     requested_model_apply: Option<[u64; 2]>,
@@ -773,13 +774,16 @@ impl Viewport {
             };
             let mut h = handle.clone();
             let mut move_drag = None;
+            let mut half_axis = None;
             if let Some(translation) = h.translation {
                 let local = q.map(|v| v / self.metrics.scale);
-                let Some(grip) = self.move_handles().and_then(|arrows| arrows.hit(local)) else { return false };
+                let Some(arrows) = self.move_handles() else { return false };
+                let Some(grip) = arrows.hit(local) else { return false };
                 match grip {
                     MoveGrip::Free => move_drag = Some(MoveDrag::Translate { base: translation, plane: None }),
                     MoveGrip::Plane(plane) => move_drag = Some(MoveDrag::Translate { base: translation, plane: Some(plane) }),
                     MoveGrip::Axis(normal, parameter) => {
+                        half_axis = arrows.grabbed_half_axis(normal, local);
                         h.normal = normal;
                         h.parameter = parameter.into();
                         h.distance = translation.dot(normal);
@@ -850,6 +854,7 @@ impl Viewport {
                     self.contacts.active_move_parameter = None;
                 }
                 edit.handle = Some(h);
+                self.contacts.move_half_axis = half_axis;
             }
             self.contacts.event(ToolPhase::Begin, Some(anchor));
             return true;

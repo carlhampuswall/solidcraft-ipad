@@ -110,6 +110,7 @@ pub struct Viewport {
     pub(crate) sketch_rotation_snap: bool,
     pub(crate) direct_handles: bool,
     pub(crate) move_display_signs: [f64; 3],
+    pub(crate) move_sector_settling: [bool; 3],
     pub(crate) move_pole: Option<crate::move_handles::PoleBearing>,
     pub(crate) drag_step_mm: f64,
     pub(crate) automatic_subtract: bool,
@@ -159,6 +160,7 @@ impl Default for Viewport {
             sketch_rotation_snap: true,
             direct_handles: true,
             move_display_signs: crate::move_handles::HOME_SIGNS,
+            move_sector_settling: [false; 3],
             move_pole: None,
             drag_step_mm: 0.1,
             automatic_subtract: true,
@@ -565,6 +567,7 @@ impl Viewport {
             }
             self.camera.set_view(standard);
             self.move_display_signs = crate::move_handles::HOME_SIGNS;
+            self.move_sector_settling = [false; 3];
             self.move_pole = None;
             if self.modelling.as_ref().is_some_and(|edit| edit.operation == "solid.move") {
                 self.highlight_key = None;
@@ -1082,7 +1085,7 @@ impl Viewport {
                 }
                 _ => return None,
             };
-            (parameter, distance, self.move_handles()?.tip_for(grip)?, units)
+            (parameter, distance, self.move_handles()?.readout_tip(grip, self.contacts.move_half_axis)?, units)
         } else {
             let pixel = crate::picking::project(self.vp(), handle.point(), self.metrics.pixels())?;
             (handle.parameter.as_str(), handle.distance, pixel.map(|v| v / self.metrics.scale), handle.units.as_str())

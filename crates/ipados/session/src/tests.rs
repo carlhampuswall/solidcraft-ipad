@@ -9787,6 +9787,113 @@ fn xyz_arrows_keep_their_drawn_length_during_one_finger_orbit() {
 }
 
 #[test]
+fn horizontal_finger_orbit_crossfades_the_x_and_y_arrow_ends_without_resizing_them() {
+    use solidcraft_engine::view::Palette;
+
+    let (adapter, mut view) = proof();
+    let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
+    let edit = adapter.begin_model(755, Some("solid.move"), None, &[Sel::Body { name }]).unwrap();
+    let pivot = edit.handle.as_ref().unwrap().point();
+    view.begin_model(edit).unwrap();
+    let distance = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
+    for (key, axis, side_on_yaw) in [("x", Vec3::X, 0.), ("y", Vec3::Y, std::f64::consts::FRAC_PI_2)] {
+        for pitch in [0., 35_f64.to_radians()] {
+            view.camera.target = pivot;
+            view.camera.fov = 0.;
+            view.camera.yaw = side_on_yaw - 0.4;
+            view.camera.pitch = pitch;
+            view.changed();
+            let start = [65., 190.];
+            feed(&mut view, InputSource::Finger, InputPhase::Began, 91, start, 0.);
+            let mut previous: Option<[f32; 2]> = None;
+            let opposite = format!("{key}_opposite");
+            for step in 0..=200 {
+                let dx = f64::from(step) * 0.5;
+                let reply = feed(&mut view, InputSource::Finger, InputPhase::Moved, 91, [start[0] + dx, start[1]], dx + 1.);
+                let positions = &reply["move_handles"];
+                let center = point(&view, pivot);
+                let positive = point(&view, pivot + axis);
+                let unit = [(positive[0] - center[0]) / distance(positive, center), (positive[1] - center[1]) / distance(positive, center)];
+                let frame = view.snapshot().unwrap();
+                let mut alpha = [0_f32; 2];
+                for end in [key, opposite.as_str()] {
+                    if positions[end].is_null() {
+                        continue;
+                    }
+                    let tip: [f64; 2] = serde_json::from_value(positions[end].clone()).unwrap();
+                    let sign = (tip[0] - center[0]) * unit[0] + (tip[1] - center[1]) * unit[1];
+                    assert!((sign.abs() - 58.).abs() < 1e-6, "{end} left its world bearing at {step}");
+                    // At exactly level yaw a second axis can share a shaft. The
+                    // overlapping fully opaque axis must not mask the transitioning one.
+                    let shaft = frame
+                        .highlight
+                        .lines
+                        .iter()
+                        .filter(|l| {
+                            l.on_top
+                                && l.color == Palette::DEFAULT.background.0
+                                && l.points.len() == 2
+                                && distance(point(&view, l.points[1]), tip) < 1e-6
+                        })
+                        .min_by(|a, b| a.alpha.total_cmp(&b.alpha))
+                        .unwrap();
+                    assert!((distance(point(&view, shaft.points[0]), tip) - 25.).abs() < 1e-6);
+                    alpha[usize::from(sign > 0.)] = shaft.alpha;
+                }
+                assert!((alpha[0] + alpha[1] - 1.).abs() < 0.015, "{key} lost its visible arrow at {step}: {alpha:?}");
+                if let Some(prior) = previous {
+                    assert!(alpha.iter().zip(prior).all(|(a, b)| (a - b).abs() < 0.04), "{key} flipped at step {step}: {prior:?} -> {alpha:?}");
+                }
+                previous = Some(alpha);
+                let facing = view.camera.back().dot(axis);
+                if facing.abs() < 0.005 {
+                    assert!(alpha.iter().all(|a| (0.4..0.6).contains(a)), "{key} needs both ends at the side-on crossing");
+                }
+                if facing.abs() > 0.25 {
+                    assert!(alpha[usize::from(facing > 0.)] > 0.99);
+                }
+            }
+            assert!(view.camera.yaw > side_on_yaw + 0.3);
+            feed(&mut view, InputSource::Finger, InputPhase::Ended, 91, [start[0] + 100., start[1]], 102.);
+            assert!(view.take_tool_work().is_none());
+        }
+    }
+}
+
+#[test]
+fn side_on_arrow_ends_move_with_signed_distances_and_keep_the_readout_at_the_grabbed_end() {
+    for (key, axis, yaw) in [("x", Vec3::X, 0.), ("y", Vec3::Y, std::f64::consts::FRAC_PI_2)] {
+        for opposite in [false, true] {
+            let (adapter, mut view) = proof();
+            let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
+            let edit = adapter.begin_model(755, Some("solid.move"), None, &[Sel::Body { name }]).unwrap();
+            let pivot = edit.handle.as_ref().unwrap().point();
+            view.begin_model(edit).unwrap();
+            view.camera.target = pivot;
+            view.camera.yaw = yaw;
+            view.camera.pitch = 35_f64.to_radians();
+            view.camera.fov = 0.;
+            view.changed();
+            let end_key = if opposite { format!("{key}_opposite") } else { key.into() };
+            let center = point(&view, pivot);
+            let tip: [f64; 2] = serde_json::from_value(view.diagnostic()["move_handles"][&end_key].clone()).unwrap();
+            let plus = point(&view, pivot + axis);
+            let sign = ((tip[0] - center[0]) * (plus[0] - center[0]) + (tip[1] - center[1]) * (plus[1] - center[1])).signum();
+            let amount = 5. * sign;
+            let end = [tip[0] + (plus[0] - center[0]) * amount, tip[1] + (plus[1] - center[1]) * amount];
+            feed(&mut view, InputSource::Pencil, InputPhase::Began, 91, tip, 0.);
+            feed(&mut view, InputSource::Pencil, InputPhase::Moved, 91, end, 1.);
+            feed(&mut view, InputSource::Pencil, InputPhase::Ended, 91, end, 2.);
+            let frame = view.diagnostic();
+            let value = &frame["model_value"];
+            assert_eq!(value["parameter"], format!("translate_{key}"));
+            assert!((value["value"].as_f64().unwrap() - amount).abs() < 1e-6);
+            assert_eq!(value["position"], frame["move_handles"][&end_key], "readout left {end_key}");
+        }
+    }
+}
+
+#[test]
 fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
     use crate::move_handles::MoveGrip;
     use solidcraft_engine::view::Palette;

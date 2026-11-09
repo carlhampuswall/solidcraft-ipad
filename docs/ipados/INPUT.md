@@ -68,9 +68,10 @@ finger or Pencil to select that body and open Move/Copy. A face, edge or vertex
 hit identifies its owning body. Drag a straight arrow for X, Y or Z travel,
 a flat pad for movement in the XY, YZ or ZX plane, or the centre grip to move
 freely across the view. The handles face the camera as you orbit. Pads and
-rotation arcs hide when their plane is nearly edge-on. A straight arrow keeps
-its size even when its axis points towards the camera. Drag along the arrow
-to move the body in depth.
+rotation arcs hide when their plane is nearly edge-on. As a translation axis
+passes across the view, its two ends briefly share visibility. Drag either
+end along the axis. A straight arrow keeps its size even when its axis points
+towards the camera. Drag along that arrow to move the body in depth.
 Dragging a curved arrow turns the body about its axis. Tap the distance
 or angle beside the active arrow to enter an exact value.
 
