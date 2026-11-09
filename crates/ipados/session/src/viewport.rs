@@ -1056,21 +1056,26 @@ impl Viewport {
         }
         let edit = self.modelling.as_ref()?;
         let handle = edit.handle.as_ref()?;
-        // The move form has a field for each axis. A value badge over the
-        // shared center would intercept presses on the three arrows.
-        if handle.translation.is_some() {
-            return None;
-        }
-        let position = crate::picking::project(self.vp(), handle.point(), self.metrics.pixels())?;
-        let position = [position[0] / self.metrics.scale, position[1] / self.metrics.scale];
+        let (parameter, distance, position) = if let Some(offset) = handle.translation {
+            let parameter = self.active_move_parameter()?;
+            let distance = match parameter {
+                "translate_x" => offset.x,
+                "translate_y" => offset.y,
+                "translate_z" => offset.z,
+                _ => return None,
+            };
+            (parameter, distance, self.move_handles()?.tip_for(parameter)?)
+        } else {
+            let pixel = crate::picking::project(self.vp(), handle.point(), self.metrics.pixels())?;
+            (handle.parameter.as_str(), handle.distance, pixel.map(|v| v / self.metrics.scale))
+        };
         if !(0.0..=self.metrics.width_points).contains(&position[0]) || !(0.0..=self.metrics.height_points).contains(&position[1]) {
             return None;
         }
-        let expression =
-            if let Some((parent, key)) = handle.parameter.split_once('.') { &edit.params[parent][key] } else { &edit.params[&handle.parameter] };
-        Some(
-            json!({"token":edit.token,"parameter":handle.parameter,"position":position,"value":handle.distance,"units":handle.units,"expression":expression,"valid":edit.preview.is_some()}),
-        )
+        let expression = if let Some((parent, key)) = parameter.split_once('.') { &edit.params[parent][key] } else { &edit.params[parameter] };
+        let expression = expression.as_str().map(str::to_owned).or_else(|| expression.as_f64().map(|v| v.to_string()))?;
+        Some(json!({"token":edit.token,"parameter":parameter,"position":position,"value":distance,"units":handle.units,
+                    "expression":expression,"valid":edit.preview.is_some()}))
     }
 
     fn draw_linear_handle(&self, scene: &mut Scene, p: Vec3, normal: Vec3) -> bool {

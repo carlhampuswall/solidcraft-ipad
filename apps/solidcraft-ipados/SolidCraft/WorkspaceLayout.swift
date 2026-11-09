@@ -463,6 +463,49 @@ struct ModelValuePresentation: Decodable {
     let valid: Bool
 }
 
+struct MoveHandlePlacement {
+    let center: CGPoint
+    let grips: [CGRect]
+
+    init?(points: [String: [Double]], viewport: CGRect) {
+        func point(_ key: String) -> CGPoint? {
+            guard let xy = points[key], xy.count == 2, xy.allSatisfy(\.isFinite) else { return nil }
+            return CGPoint(x: viewport.minX + xy[0], y: viewport.minY + xy[1])
+        }
+        guard let origin = point("center"), let x = point("x"), let y = point("y"), let z = point("z") else { return nil }
+        center = origin
+        // Protect the center and the full hit area along each shaft when placing tappable controls.
+        grips = [x, y, z].map { tip in
+            CGRect(x: min(origin.x, tip.x), y: min(origin.y, tip.y),
+                   width: abs(origin.x - tip.x), height: abs(origin.y - tip.y)).insetBy(dx: -17, dy: -17)
+        }
+    }
+
+    func controlFrame(at anchor: CGPoint, size: CGSize, bounds: CGRect, obstacles: [CGRect]) -> CGRect? {
+        let blocked = obstacles + grips
+        if let nearby = ModelValuePlacement.resolve(anchor: anchor, size: size, bounds: bounds, obstacles: blocked) { return nearby }
+        guard size.width > 0, size.height > 0, size.width <= bounds.width, size.height <= bounds.height else { return nil }
+        // A panel can block every cardinal placement while leaving a corner usable.
+        // The nearest clear rectangle touches an obstacle or aligns with the anchor on each axis.
+        let ideal = CGPoint(x: anchor.x - size.width / 2, y: anchor.y - size.height / 2)
+        let maxX = bounds.maxX - size.width, maxY = bounds.maxY - size.height
+        let xs = [min(max(ideal.x, bounds.minX), maxX), bounds.minX, maxX]
+            + blocked.flatMap { [$0.minX - size.width - 1, $0.maxX + 1] }
+        let ys = [min(max(ideal.y, bounds.minY), maxY), bounds.minY, maxY]
+            + blocked.flatMap { [$0.minY - size.height - 1, $0.maxY + 1] }
+        var closest: CGRect?, bestDistance = CGFloat.infinity
+        for x in xs where (bounds.minX...maxX).contains(x) {
+            for y in ys where (bounds.minY...maxY).contains(y) {
+                let distance = hypot(x - ideal.x, y - ideal.y)
+                guard distance < bestDistance else { continue }
+                let frame = CGRect(origin: CGPoint(x: x, y: y), size: size)
+                if !blocked.contains(where: { frame.intersects($0) }) { closest = frame; bestDistance = distance }
+            }
+        }
+        return closest
+    }
+}
+
 enum ModelValuePlacement {
     static func resolve(anchor: CGPoint, size: CGSize, bounds: CGRect, obstacles: [CGRect], preferAbove: Bool = false) -> CGRect? {
         guard anchor.x.isFinite, anchor.y.isFinite, size.width.isFinite, size.height.isFinite,

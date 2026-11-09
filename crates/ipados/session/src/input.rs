@@ -1,6 +1,6 @@
 //! Source-aware interaction ownership. UIKit sends values, never retained touches.
 //! All camera changes delegate to the existing engine navigation implementation.
-use solidcore_record::Vec3;
+use solidcore_record::{Plane, Vec3};
 use solidcraft_engine::geom::prelude::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -10,7 +10,28 @@ use serde_json::{Value, json};
 use solidcraft_engine::Sel;
 use solidcraft_render::Camera;
 
-use crate::{AdapterError, PreparedTool, RadiusHandle, SceneSnapshot, ToolEvent, ToolOperation, ToolPhase, ToolWork, Viewport, error};
+use crate::{
+    AdapterError, PreparedTool, RadiusHandle, SceneSnapshot, ToolEvent, ToolOperation, ToolPhase, ToolWork, Viewport, error, modelling::ModelHandle,
+    move_handles::MoveGrip,
+};
+
+fn model_drag_plane(handle: &ModelHandle, camera: &Camera, free: bool) -> Option<Plane> {
+    if free {
+        let (x, y, _) = camera.basis();
+        Some(Plane { origin: handle.point(), x, y })
+    } else {
+        handle.interaction_plane(camera)
+    }
+}
+
+fn quantize(value: f64, step: f64) -> f64 {
+    if step > 0. {
+        let scale = 1. / step;
+        (value * scale).round() / scale
+    } else {
+        value
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -135,6 +156,7 @@ struct Drag {
     state: EditState,
     anchor: Vec3,
     anchor_radius: f64,
+    free_translation: Option<Vec3>,
     preview_version: Option<u64>,
 }
 
@@ -156,6 +178,7 @@ pub(crate) struct Contacts {
     pub tool_event: Option<ToolEvent>,
     pub tool_revision: u64,
     pub radius_tool: bool,
+    active_move_parameter: Option<(u64, String)>,
     dismissed_model_token: Option<u64>,
     // Token and tap sequence allow native code to consume each request once.
     requested_model_apply: Option<[u64; 2]>,
@@ -253,17 +276,24 @@ impl Viewport {
             && self.model.as_ref().is_some_and(|m| m.sketch.is_none())
             && self.contacts.sketch.tool == "select"
             && !self.contacts.radius_tool
-            && self.modelling.is_none()
+            && self.modelling.as_ref().is_none_or(|edit| {
+                edit.move_shortcut_face.is_some() && edit.selection_field.is_none() && edit.preview.is_none() && edit.last_preview.is_none()
+            })
             && self.numeric.is_none()
             && !self.origin.choosing
             && self.plane_preview.is_none()
             && self.projection.is_none()
     }
 
+    pub fn body_move_contact_active(&self) -> bool {
+        self.contacts.items.values().any(|contact| contact.body_tap_camera.is_some())
+    }
+
     /// The display and engine lanes can run independently between the tap and
     /// opening the inspector. Bind the form to exactly the selection that issued it.
     pub fn body_move_requested(&self, request: &BodyMoveRequest) -> bool {
         self.contacts.requested_body_move.as_ref() == Some(request)
+            && self.modelling.is_none()
             && self.body_move_available()
             && self.model.as_ref().is_some_and(|m| m.document_id == request.document_id && m.geometry_revision == request.geometry_revision)
             && matches!(self.selection.as_slice(), [Sel::Body { name }] if name == &request.body)
@@ -273,7 +303,14 @@ impl Viewport {
         if !self.body_move_available() {
             return false;
         }
-        let body = match self.pick(point, revision) {
+        let hit = self.pick(point, revision);
+        if let Some(edit) = &self.modelling {
+            let Some(Sel::Face { body, index, .. }) = &hit else { return false };
+            if !edit.move_shortcut_face.as_ref().is_some_and(|(source, face)| source == body && face == index) {
+                return false;
+            }
+        }
+        let body = match hit {
             Some(Sel::Body { name }) => name,
             Some(Sel::Face { body, .. } | Sel::Edge { body, .. } | Sel::Vertex { body, .. }) if !body.is_empty() => body,
             _ => return false,
@@ -282,6 +319,10 @@ impl Viewport {
         let Some(sequence) = self.contacts.next_interaction.checked_add(1) else { return false };
         let request =
             BodyMoveRequest { sequence, body: body.clone(), document_id: model.document_id.clone(), geometry_revision: model.geometry_revision };
+        if let Some(token) = self.model_token() {
+            self.cancel_model();
+            self.contacts.dismissed_model_token = Some(token);
+        }
         self.select(Some(Sel::Body { name: body }), false);
         self.contacts.next_interaction = sequence;
         self.contacts.requested_body_move = Some(request);
@@ -456,6 +497,11 @@ impl Viewport {
             .drag
             .as_ref()
             .is_some_and(|drag| matches!(drag.work.operation, ToolOperation::Modelling { .. }) && self.contacts.items.contains_key(&drag.contact))
+    }
+
+    pub(crate) fn active_move_parameter(&self) -> Option<&str> {
+        let (token, parameter) = self.contacts.active_move_parameter.as_ref()?;
+        (Some(*token) == self.model_token()).then_some(parameter.as_str())
     }
 
     pub fn model_token(&self) -> Option<u64> {
@@ -710,18 +756,26 @@ impl Viewport {
             let Some(q) = self.metrics.pixel(point) else {
                 return false;
             };
-            let h = if handle.translation.is_some() {
+            let mut h = handle.clone();
+            let mut free_translation = None;
+            if let Some(translation) = h.translation {
                 let local = q.map(|v| v / self.metrics.scale);
-                let Some(axis) = self.move_handles().and_then(|arrows| arrows.hit(local, handle)) else { return false };
-                axis
+                let Some(grip) = self.move_handles().and_then(|arrows| arrows.hit(local)) else { return false };
+                match grip {
+                    MoveGrip::Free => free_translation = Some(translation),
+                    MoveGrip::Axis(normal, parameter) => {
+                        h.normal = normal;
+                        h.parameter = parameter.into();
+                        h.distance = translation.dot(normal);
+                    }
+                }
             } else {
                 let Some(p) = crate::picking::project(self.vp(), handle.point(), self.metrics.pixels()) else { return false };
                 if (p[0] - q[0]).hypot(p[1] - q[1]) / self.metrics.scale > if self.direct_handles { 24. } else { 16. } {
                     return false;
                 }
-                handle.clone()
-            };
-            let Some(mut plane) = h.interaction_plane(&self.camera) else {
+            }
+            let Some(mut plane) = model_drag_plane(&h, &self.camera, free_translation.is_some()) else {
                 return false;
             };
             if h.translation.is_some() {
@@ -753,11 +807,22 @@ impl Viewport {
             // A completed modelling contact may still have a preview in flight.
             // The new interaction supersedes that ticket without waiting for CAD.
             self.contacts.pending = None;
-            self.contacts.drag =
-                Some(Drag { contact: e.id, anchor, anchor_radius: h.distance, work, state: EditState::Candidate, preview_version: None });
+            self.contacts.drag = Some(Drag {
+                contact: e.id,
+                anchor,
+                anchor_radius: h.distance,
+                free_translation,
+                work,
+                state: EditState::Candidate,
+                preview_version: None,
+            });
             if h.translation.is_some()
                 && let Some(edit) = &mut self.modelling
             {
+                if free_translation.is_some() || self.contacts.active_move_parameter.as_ref().is_some_and(|(_, parameter)| parameter != &h.parameter)
+                {
+                    self.contacts.active_move_parameter = None;
+                }
                 edit.handle = Some(h);
             }
             self.contacts.event(ToolPhase::Begin, Some(anchor));
@@ -782,7 +847,15 @@ impl Viewport {
             commit: false,
         };
         self.select(Some(Sel::Body { name: h.body.clone() }), false);
-        self.contacts.drag = Some(Drag { contact: e.id, anchor, anchor_radius: h.radius, work, state: EditState::Candidate, preview_version: None });
+        self.contacts.drag = Some(Drag {
+            contact: e.id,
+            anchor,
+            anchor_radius: h.radius,
+            free_translation: None,
+            work,
+            state: EditState::Candidate,
+            preview_version: None,
+        });
         self.contacts.event(ToolPhase::Begin, Some(anchor));
         if self.contacts.navigating {
             self.contacts.suspend();
@@ -815,7 +888,7 @@ impl Viewport {
                 let Some(h) = self.modelling.as_ref().and_then(|e| e.handle.as_ref()) else {
                     return;
                 };
-                let Some(mut plane) = h.interaction_plane(&self.camera) else {
+                let Some(mut plane) = model_drag_plane(h, &self.camera, d.free_translation.is_some()) else {
                     return;
                 };
                 if h.translation.is_some() {
@@ -839,6 +912,9 @@ impl Viewport {
                     && let Some(h) = self.modelling.as_ref().and_then(|e| e.handle.as_ref())
                 {
                     d.anchor_radius = h.distance;
+                    if d.free_translation.is_some() {
+                        d.free_translation = h.translation;
+                    }
                 }
                 d.state = EditState::Dragging;
                 self.contacts.event(ToolPhase::Resume, Some(world));
@@ -854,12 +930,7 @@ impl Viewport {
             // Quantise the proposed parameter, never the contact position. Keep
             // the original anchor so sub-step motion accumulates without drift.
             let linear = self.modelling.as_ref().and_then(|edit| edit.handle.as_ref()).is_none_or(|handle| !handle.angular && handle.units == "mm");
-            let radius = if linear && self.drag_step_mm > 0. {
-                let scale = 1. / self.drag_step_mm;
-                (radius * scale).round() / scale
-            } else {
-                radius
-            };
+            let radius = if linear { quantize(radius, self.drag_step_mm) } else { radius };
             match &mut d.work.operation {
                 ToolOperation::Radius { radius: current, .. } => {
                     let radius = radius.clamp(0.5, 50.);
@@ -869,38 +940,39 @@ impl Viewport {
                     *current = radius;
                 }
                 ToolOperation::Modelling { params, .. } => {
-                    if !radius.is_finite() {
-                        return;
-                    }
-                    let Some(handle) = self.modelling.as_ref().and_then(|e| e.handle.as_ref()) else {
-                        return;
-                    };
-                    if (radius - handle.distance).abs() < 1e-6 {
-                        return;
-                    }
-                    handle.set_parameter(params, radius);
-                    if self.automatic_subtract && params.get("_auto_subtract").is_none() && params["operation"] == "new" {
-                        params["_auto_subtract"] = json!(true);
-                    }
-                    if handle.angular {
-                        d.anchor = world;
-                        d.anchor_radius = radius;
-                    }
-                    if let Some(edit) = &mut self.modelling {
-                        edit.params = params.clone();
-                        edit.version = edit.version.saturating_add(1);
-                        // Keep the last validated pose on screen while the bounded
-                        // worker evaluates this newer proposal. It is display-only:
-                        // preview=None still prevents Apply for the pending value.
-                        if let Some(previous) = edit.preview.take() {
-                            edit.last_preview = Some(previous);
+                    let Some(edit) = &mut self.modelling else { return };
+                    let Some(handle) = &mut edit.handle else { return };
+                    if let Some(base) = d.free_translation {
+                        let delta = world - d.anchor;
+                        let translation = base
+                            + plane.x * quantize(delta.dot(plane.x), self.drag_step_mm)
+                            + plane.y * quantize(delta.dot(plane.y), self.drag_step_mm);
+                        if !handle.set_free_translation(params, translation) {
+                            return;
                         }
-                        if let Some(h) = &mut edit.handle {
-                            if let Some(translation) = &mut h.translation {
-                                *translation += h.normal * (radius - h.distance);
-                            }
-                            h.distance = radius;
+                    } else {
+                        if !radius.is_finite() || (radius - handle.distance).abs() < 1e-6 {
+                            return;
                         }
+                        handle.set_parameter(params, radius);
+                        if self.automatic_subtract && params.get("_auto_subtract").is_none() && params["operation"] == "new" {
+                            params["_auto_subtract"] = json!(true);
+                        }
+                        if handle.angular {
+                            d.anchor = world;
+                            d.anchor_radius = radius;
+                        }
+                        if let Some(translation) = &mut handle.translation {
+                            *translation += handle.normal * (radius - handle.distance);
+                            self.contacts.active_move_parameter = Some((edit.token, handle.parameter.clone()));
+                        }
+                        handle.distance = radius;
+                    }
+                    edit.params = params.clone();
+                    edit.version = edit.version.saturating_add(1);
+                    // The previous geometry remains display-only while the worker is evaluating.
+                    if let Some(previous) = edit.preview.take() {
+                        edit.last_preview = Some(previous);
                     }
                 }
                 _ => return,
@@ -1103,7 +1175,7 @@ impl Viewport {
                 && !e.shift
                 && !e.display_preview
                 && self.contacts.items.is_empty()
-                && matches!(owner, Owner::Navigation | Owner::Pointer | Owner::PencilCandidate)
+                && matches!(owner, Owner::Navigation | Owner::Pointer | Owner::PencilCandidate | Owner::Tool)
                 && self.body_move_available())
             .then_some(self.camera_epoch);
             // Any overlapping contact makes this a combined interaction, even

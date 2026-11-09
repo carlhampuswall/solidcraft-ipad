@@ -7,6 +7,14 @@ import UIKit.UIGestureRecognizerSubclass
 /// Observing the result leaves the original contacts available to the viewport.
 private final class BodyTapObserver: UITapGestureRecognizer {
     var resolved: ((Bool) -> Void)?
+    private(set) var recognizedLift: TimeInterval?
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        // Some indirect pointers report individual clicks in UITouch.tapCount
+        // while UIKit still recognizes the whole sequence as a double-click.
+        if state == .ended, touches.count == 1 { recognizedLift = touches.first?.timestamp }
+    }
 
     override func reset() {
         let matched = state == .ended
@@ -235,7 +243,8 @@ final class MetalCanvas: UIView, UIGestureRecognizerDelegate, UIPencilInteractio
                     geometry_revision: geometryRevision, consumed: false,
                     shift: event?.modifierFlags.contains(.shift) == true, button: buttons[key] ?? 0, scroll: 0)
                 sample.tap_count = connectedEdgeSelectionEnabled ? UInt32(clamping: value.tapCount) : 0
-                sample.body_move_tap = bodyMoveTapEnabled && value.tapCount == 2 && sample.button == 0 && !sample.shift
+                let doubleTap = value.tapCount == 2 || (phase == .ended && bodyTap.recognizedLift == value.timestamp)
+                sample.body_move_tap = bodyMoveTapEnabled && doubleTap && sample.button == 0 && !sample.shift
                 if sample.body_move_tap && phase == .ended {
                     tapDecision = .double
                     selectionTapAction = nil

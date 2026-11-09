@@ -87,6 +87,8 @@ struct ModelRequest {
     rollback: Option<bool>,
     #[serde(default)]
     apply_on_tap_away: bool,
+    #[serde(default)]
+    automatic_face_extrude: bool,
     body_move_request: Option<BodyMoveRequest>,
     params: Option<Value>,
 }
@@ -338,7 +340,8 @@ impl Entry {
     /// Native modelling drafts use the same engine ownership and short acceptance
     /// lock as numeric editing. No speculative geometry enters the live session.
     fn model(&self, request: ModelRequest) -> Result<Value, AdapterError> {
-        let ModelRequest { action, token, operation, feature, rollback, apply_on_tap_away, body_move_request, params } = request;
+        let ModelRequest { action, token, operation, feature, rollback, apply_on_tap_away, automatic_face_extrude, body_move_request, params } =
+            request;
         if body_move_request.is_some() && (action != "begin" || operation.as_deref() != Some("solid.move") || feature.is_some() || params.is_some()) {
             return Err(error("bad_params", "A body tap can only open Move on the picked body."));
         }
@@ -382,10 +385,14 @@ impl Entry {
                 merged_fields.extend(initial.clone());
                 edit = adapter.refresh_model(&edit, &selection, Some(merged))?;
             }
+            if automatic_face_extrude {
+                edit.enable_face_move_shortcut(&selection)?;
+            }
             let mut viewport = self.viewport.lock().map_err(|_| error("lock", "viewport lock poisoned"))?;
             if self.closed.load(Ordering::Acquire)
                 || self.generation.load(Ordering::Acquire) != token
                 || viewport.selection() != selection
+                || (automatic_face_extrude && viewport.body_move_contact_active())
                 || body_move_request.as_ref().is_some_and(|request| !viewport.body_move_requested(request))
                 || (viewport.is_updating() && feature.is_none())
             {

@@ -41,6 +41,8 @@ pub struct ModelEdit {
     pub feature: Option<u64>,
     pub(crate) rollback: bool,
     pub apply_on_tap_away: bool,
+    /// Original face of an untouched selection-triggered Extrude.
+    pub(crate) move_shortcut_face: Option<(String, usize)>,
     pub params: Value,
     pub(crate) selection_field: Option<String>,
     pub(crate) source_selection_changed: bool,
@@ -75,6 +77,18 @@ fn missing_profile(params: &Value) -> bool {
 }
 
 impl ModelEdit {
+    pub fn enable_face_move_shortcut(&mut self, selection: &[Sel]) -> Result<(), AdapterError> {
+        if let [Sel::Face { body, index, .. }] = selection
+            && self.operation == "solid.extrude"
+            && self.feature.is_none()
+        {
+            self.move_shortcut_face = Some((body.clone(), *index));
+            Ok(())
+        } else {
+            Err(error("stale_edit", "ui.ipados.workspace.invalidated"))
+        }
+    }
+
     /// An interactive preview waits for unfilled picks. Explicit Apply still
     /// goes through prepare_model and the shared command's full validation.
     pub fn waiting_for_selection(&self, params: &Value) -> bool {
@@ -672,6 +686,7 @@ impl SessionAdapter {
             feature,
             rollback: rollback && feature.is_some(),
             apply_on_tap_away: false,
+            move_shortcut_face: None,
             params,
             selection_field: None,
             source_selection_changed: false,
@@ -1370,6 +1385,7 @@ impl SessionAdapter {
                 defaults.extend(submitted.clone());
             }
         }
+        refreshed.move_shortcut_face = if refreshed.params == edit.params { edit.move_shortcut_face.clone() } else { None };
         refreshed.preview = if refreshed.params == edit.params { edit.preview.clone() } else { None };
         refreshed.last_preview = if refreshed.params == edit.params { edit.last_preview.clone() } else { None };
         if refreshed.params == edit.params && edit.preview.is_some() {
@@ -2432,6 +2448,9 @@ impl Viewport {
             self.select_move_source(&prepared.params);
         }
         if let Some(e) = &mut self.modelling {
+            if e.params != prepared.params {
+                e.move_shortcut_face = None;
+            }
             e.preview = Some(prepared.model.clone());
             if !e.live_edge_picking() && !e.live_profile_picking() {
                 e.selection_field = None;

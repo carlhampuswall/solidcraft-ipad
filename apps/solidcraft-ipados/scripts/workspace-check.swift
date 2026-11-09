@@ -639,6 +639,20 @@ struct WorkspaceChecks {
         }
         try require(ModelValuePlacement.resolve(anchor: CGPoint(x: 100, y: 100), size: CGSize(width: 100, height: 48), bounds: CGRect(x: 0, y: 0, width: 300, height: 300), obstacles: []) != nil, "normal viewport lost exact value entry")
         try require(ModelValuePlacement.resolve(anchor: .zero, size: CGSize(width: 100, height: 48), bounds: .zero, obstacles: []) == nil, "collapsed viewport exposes a value chip")
+        let movePoints: [String: [Double]] = ["center": [200, 200], "x": [258, 200], "y": [200, 142], "z": [159, 241]]
+        let panels = [CGRect(x: 275, y: 30, width: 115, height: 340), CGRect(x: 0, y: 150, width: 140, height: 130)]
+        guard let move = MoveHandlePlacement(points: movePoints, viewport: viewport),
+              let distance = move.controlFrame(at: CGPoint(x: 258, y: 200), size: CGSize(width: 90, height: 44),
+                                               bounds: viewport, obstacles: panels),
+              let copy = move.controlFrame(at: move.center, size: CGSize(width: 100, height: 44),
+                                           bounds: viewport, obstacles: panels + [distance]) else {
+            throw NSError(domain: "WorkspaceChecks", code: 1, userInfo: [NSLocalizedDescriptionKey: "Move controls cannot be reached beside open panels"])
+        }
+        for frame in [distance, copy] {
+            try require(viewport.contains(frame) && !(panels + move.grips).contains(where: { frame.intersects($0) }),
+                        "Move control covers a grip or panel")
+        }
+        try require(!distance.intersects(copy), "Create copy overlaps the active distance")
         let finishBounds = CGRect(x: 8, y: 8, width: 784, height: 584)
         for anchor in [CGPoint(x: 400, y: 300), CGPoint(x: 15, y: 15), CGPoint(x: 785, y: 585)] {
             let obstacle = CGRect(x: 700, y: 100, width: 90, height: 300)

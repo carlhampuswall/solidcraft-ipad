@@ -9530,6 +9530,11 @@ fn body_move_handles_accumulate_three_axis_drags_and_keep_the_copy_under_the_arr
         let prepared = adapter.prepare_tool_with_model(work, Some(current)).unwrap();
         assert!(view.publish_tool_preview(prepared));
         shift += axis * amount;
+        let diagnostic = view.diagnostic();
+        let readout = &diagnostic["model_value"];
+        assert_eq!(readout["parameter"], format!("translate_{key}"));
+        assert_eq!(readout["position"], diagnostic["move_handles"][key]);
+        assert!((readout["value"].as_f64().unwrap() - amount).abs() < 1e-6);
         let handle = view.modelling.as_ref().unwrap().handle.as_ref().unwrap();
         assert!(handle.point().dist(origin + shift) < 1e-6);
         let frame = view.snapshot().unwrap();
@@ -9557,10 +9562,10 @@ fn body_move_handles_keep_depth_and_overlapping_axes_reachable() {
     view.command("view.tool_handles", &json!({"enabled":true})).unwrap();
     view.command("view.top", &json!({})).unwrap();
     let arrows = &view.diagnostic()["move_handles"];
-    assert_eq!(arrows["z"], arrows["center"], "the end-on axis has a ring at the pivot");
-    let center: [f64; 2] = serde_json::from_value(arrows["z"].clone()).unwrap();
-    let end = [center[0], center[1] - 20.];
-    feed(&mut view, InputSource::Finger, InputPhase::Began, 91, center, 1.);
+    assert_ne!(arrows["z"], arrows["center"], "the end-on axis leaves the pivot free");
+    let depth: [f64; 2] = serde_json::from_value(arrows["z"].clone()).unwrap();
+    let end = [depth[0], depth[1] - 20.];
+    feed(&mut view, InputSource::Finger, InputPhase::Began, 91, depth, 1.);
     feed(&mut view, InputSource::Finger, InputPhase::Ended, 91, end, 2.);
     let work = view.take_tool_work().unwrap();
     let ToolOperation::Modelling { params, .. } = work.operation else { panic!("expected axis drag") };
@@ -9574,11 +9579,43 @@ fn body_move_handles_keep_depth_and_overlapping_axes_reachable() {
     view.changed();
     let arrows = view.move_handles().unwrap();
     let positions = arrows.positions();
-    let handle = view.modelling.as_ref().unwrap().handle.as_ref().unwrap();
-    for (key, axis) in [("x", Vec3::X), ("y", Vec3::Y), ("z", Vec3::Z)] {
+    for (key, normal, parameter) in [("x", Vec3::X, "translate_x"), ("y", Vec3::Y, "translate_y"), ("z", Vec3::Z, "translate_z")] {
         let tip: [f64; 2] = serde_json::from_value(positions[key].clone()).unwrap();
-        assert_eq!(arrows.hit(tip, handle).unwrap().normal, axis);
+        assert_eq!(arrows.hit(tip), Some(crate::move_handles::MoveGrip::Axis(normal, parameter)));
     }
+}
+
+#[test]
+fn free_move_grip_follows_the_pen_in_the_view_plane_after_an_axis_drag() {
+    let (adapter, mut view) = proof();
+    let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
+    let edit = adapter.begin_model(754, Some("solid.move"), None, &[Sel::Body { name }]).unwrap();
+    let origin = edit.handle.as_ref().unwrap().point();
+    view.begin_model(edit).unwrap();
+    view.drag_step_mm = 0.;
+    let axis = view.move_handles().unwrap().tip_for("translate_y").unwrap();
+    let end = [axis[0] + 15., axis[1] + 12.];
+    feed(&mut view, InputSource::Pencil, InputPhase::Began, 91, axis, 1.);
+    feed(&mut view, InputSource::Pencil, InputPhase::Ended, 91, end, 2.);
+    assert_eq!(view.active_move_parameter(), Some("translate_y"));
+    let base = view.modelling.as_ref().unwrap().handle.as_ref().unwrap().point();
+
+    let camera = view.camera;
+    let (right, up, _) = camera.basis();
+    let delta = right * 7. - up * 4.;
+    let start = point(&view, base);
+    let target = point(&view, base + delta);
+    for (phase, position, time) in [(InputPhase::Began, start, 3.), (InputPhase::Moved, target, 4.), (InputPhase::Ended, target, 5.)] {
+        feed(&mut view, InputSource::Pencil, phase, 92, position, time);
+    }
+    assert!(view.diagnostic()["model_value"].is_null());
+    let work = view.take_tool_work().unwrap();
+    let current = view.model_edit(754).unwrap();
+    let prepared = adapter.prepare_tool_with_model(work, Some(current)).unwrap();
+    assert!(view.publish_tool_preview(prepared));
+    let translation = view.modelling.as_ref().unwrap().handle.as_ref().unwrap().translation.unwrap();
+    assert!(translation.dist(base - origin + delta) < 1e-6);
+    assert_eq!(view.camera, camera);
 }
 
 #[test]

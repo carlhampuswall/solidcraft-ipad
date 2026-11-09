@@ -276,6 +276,80 @@ fn body_move_request_opens_once_for_its_original_pick() {
 }
 
 #[test]
+fn double_click_replaces_only_an_untouched_automatic_extrude_on_its_source_face() {
+    let _serial = isolated_registry();
+    let id = sc_session_create();
+    engine_command(id, "solid.box", json!({"length":40,"width":30,"height":10,"body_name":"Stock"}));
+    view_request(id, json!({"kind":"viewport","metrics":{"width_points":800,"height_points":600,"scale":1}}));
+    view_request(id, json!({"kind":"command","command":"view.isometric","params":{}}));
+    view_request(id, json!({"kind":"command","command":"view.fit","params":{}}));
+    view_request(id, json!({"kind":"command","command":"select.filter","params":{"filter":"face"}}));
+    let contact = |at, phase, double| {
+        let p = view_request(id, json!({"kind":"command","command":"view.project","params":{"point":at}}))["result"].clone();
+        view_request(
+            id,
+            json!({"kind":"input","event":{"source":"indirect","phase":phase,"id":1,"body_move_tap":double,
+            "x_points":p["points"][0],"y_points":p["points"][1],"x_pixels":p["pixels"][0],"y_pixels":p["pixels"][1],
+            "scale":1,"timestamp":1,"geometry_revision":p["geometry_revision"]}}),
+        )["result"]
+            .clone()
+    };
+    let tap = |at, double| {
+        contact(at, "began", double);
+        contact(at, "ended", double)
+    };
+    let begin = |automatic| {
+        request(
+            id,
+            &json!({"kind":"model","action":"begin","operation":"solid.extrude",
+        "automatic_face_extrude":automatic,"params":{"distance":""}})
+            .to_string(),
+        )
+    };
+    let first = [10, 10, 10];
+    let second = [29, 21, 10];
+    let face = tap(first, false);
+    assert_eq!(face["selection"][0]["type"], "face");
+    contact(second, "began", false);
+    assert_eq!(begin(true), -1, "an in-flight second click must survive automatic tool startup");
+    assert_eq!(response(id)["error"]["code"], "stale_edit");
+    assert_eq!(contact(second, "ended", true)["selection"][0]["type"], "body");
+
+    for mode in ["manual", "edited", "automatic"] {
+        view_request(id, json!({"kind":"command","command":"select.clear","params":{}}));
+        assert_eq!(tap(first, false)["selection"][0]["type"], "face", "{mode}");
+        assert_eq!(begin(mode != "manual"), 0, "{mode}: {}", response(id));
+        let draft = response(id)["result"].clone();
+        let token = &draft["token"];
+        if mode == "edited" {
+            let mut params = draft["params"].clone();
+            params["distance"] = json!("4 mm");
+            assert_eq!(request(id, &json!({"kind":"model","action":"inspect","token":token,"params":params}).to_string()), 0);
+        }
+        let outcome = tap(second, true);
+        if mode == "automatic" {
+            assert_eq!(outcome["input"]["dismissed_model_token"], *token);
+            assert_eq!(outcome["selection"], json!([{"type":"body","name":"Stock"}]));
+            assert_eq!(
+                request(
+                    id,
+                    &json!({"kind":"model","action":"begin","operation":"solid.move",
+                "body_move_request":outcome["input"]["requested_body_move"]})
+                    .to_string()
+                ),
+                0
+            );
+            assert_eq!(response(id)["result"]["workspace"]["modelling"]["timeline"], draft["workspace"]["modelling"]["timeline"]);
+        } else {
+            assert!(outcome["input"]["requested_body_move"].is_null());
+            assert_eq!(outcome["model_token"], *token);
+            assert_eq!(request(id, &json!({"kind":"model","action":"cancel","token":token}).to_string()), 0);
+        }
+    }
+    assert_eq!(sc_session_destroy(id), 0);
+}
+
+#[test]
 fn finished_profile_pencil_selection_reaches_modelling_and_the_drawn_highlight_lane() {
     let _serial = isolated_registry();
     let id = sc_session_create();

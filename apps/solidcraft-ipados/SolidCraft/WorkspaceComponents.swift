@@ -2361,6 +2361,12 @@ final class ModellingInspector: UIStackView {
         onInlineChoice?(params)
     }
 
+    func selectFieldChoice(_ key: String, value: PresentationJSON) {
+        guard handleEntryEnabled else { return }
+        setParameter(key, value: value); changed(); rebuildFields()
+        onContextChange?(params)
+    }
+
     func editExpression(_ path: String, expression: String) {
         setParameter(path, value: .string(expression)); changed()
         if !textEntryActive { rebuildFields() }
@@ -2840,8 +2846,7 @@ final class ModellingInspector: UIStackView {
                     if case .bool(let value) = self.parameter(field.key) { toggle.setOn(value, animated: false) }
                     return
                 }
-                self.setParameter(field.key, value: .bool(toggle.isOn)); self.changed(); self.rebuildFields()
-                self.onContextChange?(self.params)
+                self.selectFieldChoice(field.key, value: .bool(toggle.isOn))
             }, for: .valueChanged)
             control = toggle
         } else {
@@ -2853,8 +2858,7 @@ final class ModellingInspector: UIStackView {
             button.menu = UIMenu(children: options.map { option in
                 UIAction(title: ModellingFormText.choice(option.label), state: option.value == selected ? .on : .off) { [weak self] _ in
                     guard let self, self.canEditFields(generation) else { return }
-                    self.setParameter(field.key, value: option.value); self.changed(); self.rebuildFields()
-                    self.onContextChange?(self.params)
+                    self.selectFieldChoice(field.key, value: option.value)
                 }
             })
             button.showsMenuAsPrimaryAction = true; button.isEnabled = !options.isEmpty

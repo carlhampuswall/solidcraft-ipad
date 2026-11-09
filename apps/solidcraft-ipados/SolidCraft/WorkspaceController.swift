@@ -218,6 +218,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     private var transformGeneration: UInt64 = 0
     private var transformMessage: WorkspaceMessage?
     private var transformBusy = false
+    private var automaticFaceParameters: [String: PresentationJSON]?
     private var modellingSelectionSource: AutomaticModellingSource?
     private var modellingStarting = false
     private var modellingToken: UInt64?
@@ -229,6 +230,16 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     private var acceptsModelValueFrame = false
     private weak var modelValueEditor: NumericValueEditorController?
     private lazy var modelValueButton = WorkspaceButton(HandleText.text("edit_value")) { [weak self] in self?.editModelValue() }
+    private var moveHandlePlacement: MoveHandlePlacement?
+    private var moveHandleHeld = false
+    private lazy var moveCopyButton = WorkspaceButton(NativeText.value("ui.ipados.body_move.copy")) { [weak self] in
+        guard let self, let form = self.modellingInspector, form.operation == "solid.move", form.handleEntryEnabled,
+              self.moveHandlePlacement != nil, self.moveControlsReady, case .bool(let copy) = form.params["copy"] else { return }
+        form.selectFieldChoice("copy", value: .bool(!copy))
+    }
+    private var moveControlsReady: Bool {
+        !moveHandleHeld && !session.toolActivityInFlight && handleRead == nil && presentedViewController == nil
+    }
     private var modellingSelectionPending = false
     private var handleRead: UUID?
     private var modellingInspectPending = false
@@ -523,6 +534,11 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         canvas.onCancel = { [weak self] in self?.session.cancelInput() }
         canvas.onInput = { [weak self] sample in
             if sample.phase == .began { self?.historyActivation = nil }
+            var sample = sample
+            if let self, sample.body_move_tap, self.modellingEditing {
+                sample.body_move_tap = self.modellingSelectionSource == .extrude && !self.modellingCommitting &&
+                    (self.modellingStarting || self.automaticFaceParameters != nil && self.modellingInspector?.params == self.automaticFaceParameters)
+            }
             self?.session.record(sample)
         }
         canvas.onAppearanceChange = { [weak self] in self?.updateCanvasAppearance() }
@@ -564,6 +580,10 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         modelValueButton.isHidden = true
         WorkspaceStyle.floatingSurface(modelValueButton)
         workspace.insertSubview(modelValueButton, aboveSubview: canvas)
+        moveCopyButton.accessibilityIdentifier = "workspace-move-copy"
+        moveCopyButton.isHidden = true
+        WorkspaceStyle.floatingSurface(moveCopyButton)
+        workspace.insertSubview(moveCopyButton, aboveSubview: canvas)
         endpointApplyButton.artwork("finish", compact: true)
         endpointApplyButton.accessibilityIdentifier = "sketch-endpoint-finish"
         endpointApplyButton.accessibilityHint = SketchText.text("finish_chain")
@@ -571,6 +591,12 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         endpointCancelButton.configuration?.baseForegroundColor = WorkspaceStyle.error
         endpointCancelButton.accessibilityIdentifier = "sketch-endpoint-cancel"
         workspace.insertSubview(endpointActions, aboveSubview: canvas)
+        session.onMoveHandles = { [weak self] token, points, held in
+            guard let self else { return }
+            self.moveHandlePlacement = self.acceptsModelValueFrame && token != nil && token == self.modellingToken
+                ? points.flatMap { MoveHandlePlacement(points: $0, viewport: self.canvas.frame) } : nil
+            self.moveHandleHeld = held
+        }
         session.onModelValue = { [weak self] value in
             guard let self else { return }
             self.modelValue = self.acceptsModelValueFrame ? value : nil
@@ -578,8 +604,12 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         }
         session.onModelHandleSettled = { [weak self] token, error in self?.readHandleResult(token, error: error) }
         session.onBodyMoveRequested = { [weak self] request in
-            guard let self, self.canvas.bodyMoveTapEnabled, let state = self.state, self.canOpenSelectionTool(state),
+            guard let self, self.canvas.bodyMoveTapEnabled, let state = self.state,
                   state.document_id == request.document_id, state.geometry_revision == request.geometry_revision else { return }
+            // The engine may have rejected a first-tap Extrude while the second
+            // contact was already down. Its callback cannot replace this form.
+            if self.modellingStarting && self.modellingSelectionSource == .extrude { self.clearModelling() }
+            guard self.canOpenSelectionTool(state) else { return }
             self.beginModelling(operation: "solid.move", bodyMoveRequest: request)
         }
         session.onModelApplyRequested = { [weak self] token in
@@ -2239,7 +2269,8 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                                 fromSelection: AutomaticModellingSource? = nil, bodyMoveRequest: BodyMoveRequest? = nil) {
         guard !numericEditing, !modellingEditing, let context = state else { return }
         historyActivation = nil
-        if bodyMoveRequest == nil { canvas.cancelInput() }
+        let automaticFace = fromSelection == .extrude && context.selection.count == 1 && context.selection.first?.type == "face"
+        if bodyMoveRequest == nil && !automaticFace { canvas.cancelInput() }
         modellingGeneration &+= 1; lastOperationFeedback = []
         let expected = modellingGeneration
         edgeSelectorContext = nil
@@ -2253,13 +2284,13 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             tuckExtrudeOptions && directHandles && compactChrome && compactInspector && compactToolControls
         draftAppliesOnTapAway = applySolidOnTapAway && feature == nil && operation?.hasPrefix("solid.") == true
         session.requestModelling(action: "begin", operation: operation, feature: feature, rollback: rollbackFeatureEditing,
-                                 applyOnTapAway: draftAppliesOnTapAway, params: params, bodyMoveRequest: bodyMoveRequest) { [weak self] result in
+                                 applyOnTapAway: draftAppliesOnTapAway, automaticFaceExtrude: automaticFace, params: params, bodyMoveRequest: bodyMoveRequest) { [weak self] result in
             guard let self, self.modellingGeneration == expected else { return }
             self.modellingStarting = false
             switch result {
             case .failure(let error):
                 self.clearModelling()
-                if bodyMoveRequest == nil || error.code != "stale_edit" { self.showFailure(error) }
+                if !(bodyMoveRequest != nil || automaticFace) || error.code != "stale_edit" { self.showFailure(error) }
             case .success(let model):
                 guard let token = model.token else {
                     self.clearModelling(); self.showFailure(BridgeError(code: "stale_edit", message: WorkspaceStyle.text("invalidated"))); return
@@ -2269,6 +2300,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                 let form = ModellingInspector(state: model, compact: self.compactInspector, minimal: self.compactToolControls,
                                               tuckExtrudeOptions: contextualExtrude)
                 self.modellingInspector = form
+                self.automaticFaceParameters = automaticFace ? form.params : nil
                 form.onPreferredSizeChange = { [weak self] in self?.view.setNeedsLayout() }
                 self.inspectorPanel.setTitle(form.compact ? form.title : WorkspaceStyle.text("inspector"))
                 if let bar = form.extrusionBar, let resultButton = form.resultButton {
@@ -2382,7 +2414,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             return ![inspectorPanel, inspectorButton].contains { target === $0 || target.isDescendant(of: $0) }
         }
         guard draftAppliesOnTapAway, modellingInspector != nil else { return false }
-        let toolViews: [UIView?] = [canvas, extrusionRailScroll, modelValueButton, modellingInspector?.resultButton, inspectorPanel]
+        let toolViews: [UIView?] = [canvas, extrusionRailScroll, modelValueButton, moveCopyButton, modellingInspector?.resultButton, inspectorPanel]
         return !toolViews.compactMap { $0 }.contains { target === $0 || target.isDescendant(of: $0) }
     }
 
@@ -2493,7 +2525,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         session.requestModelling(action: "state", token: token) { [weak self, weak form] result in
             guard let self, self.handleRead == read, token == self.modellingToken else { return }
             self.handleRead = nil
-            defer { self.drainDraftApply() }
+            defer { self.layoutModelValue(); self.drainDraftApply() }
             guard self.modellingFormVersion == version, let form, form.params == params else { return }
             switch result {
             case .success(let model):
@@ -2657,11 +2689,12 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     private func clearModelling() {
         if modellingInspector?.minimal == true { inspectorOpen = false; view.setNeedsLayout() }
         modellingAutomaticPreview.cancel()
-        modellingSelectionSource = nil
+        modellingSelectionSource = nil; automaticFaceParameters = nil
         draftAppliesOnTapAway = false; pendingDraftApply = nil
         modellingGeneration &+= 1
         if let editor = modelValueEditor { editor.dismiss(animated: false) { [weak self] in self?.updateAvailability() } }
         modelValueEditor = nil; modelValue = nil; modelValueButton.isHidden = true
+        moveHandlePlacement = nil; moveHandleHeld = false; moveCopyButton.isHidden = true
         resultPicker?.dismiss(animated: false); resultPicker = nil
         modellingInspector?.resultButton?.removeFromSuperview()
         modellingInspector?.extrusionBar?.removeFromSuperview()
@@ -2678,12 +2711,36 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         table.reloadData()
     }
 
+    private func layoutMoveCopy(_ move: MoveHandlePlacement?, form: ModellingInspector, bounds: CGRect, obstacles: [CGRect]) {
+        guard let move, move.grips.contains(where: { bounds.intersects($0) }), case .bool(let copy) = form.params["copy"] else {
+            moveCopyButton.isHidden = true; return
+        }
+        let fitting = moveCopyButton.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        let size = CGSize(width: min(220, max(WorkspaceStyle.touch, fitting.width)), height: max(WorkspaceStyle.touch, fitting.height))
+        let frame = move.controlFrame(at: move.center, size: size, bounds: bounds, obstacles: obstacles)
+        if let frame {
+            moveCopyButton.frame = frame
+            if moveCopyButton.isSelected != copy { moveCopyButton.active(copy) }
+            moveCopyButton.isEnabled = form.handleEntryEnabled && moveControlsReady
+        }
+        moveCopyButton.isHidden = frame == nil
+    }
+
     private func layoutModelValue() {
-        guard directHandles, active, let value = modelValue, value.token == modellingToken,
-              value.position.count == 2, value.position.allSatisfy(\.isFinite), value.value.isFinite,
-              let form = modellingInspector else {
-            modelValueButton.isHidden = true; modellingInspector?.resultButton?.isHidden = true
+        guard directHandles, active, let form = modellingInspector else {
+            modelValueButton.isHidden = true; moveCopyButton.isHidden = true; modellingInspector?.resultButton?.isHidden = true
             return
+        }
+        let move = form.operation == "solid.move" ? moveHandlePlacement : nil
+        var obstacles = [top, railScroll, extrusionRailScroll, navigationScroll, historyActions, featureHistory, browserButton, viewButton, settingsButton, status, browserPanel, inspectorPanel]
+            .filter { !$0.isHidden }.map { $0.frame.insetBy(dx: -6, dy: -6) }
+        let safe = workspace.convert(view.safeAreaLayoutGuide.layoutFrame, from: view)
+        let bounds = WorkspaceLayout.chromeBounds(safeArea: safe, viewport: canvas.frame, useBottomSafeArea: useBottomSafeArea)
+            .intersection(canvas.frame).insetBy(dx: 8, dy: 8)
+        defer { layoutMoveCopy(move, form: form, bounds: bounds, obstacles: obstacles) }
+        guard let value = modelValue, value.token == modellingToken, value.position.count == 2,
+              value.position.allSatisfy(\.isFinite), value.value.isFinite else {
+            modelValueButton.isHidden = true; form.resultButton?.isHidden = true; return
         }
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal; formatter.maximumFractionDigits = 4
@@ -2700,15 +2757,16 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         let anchor = CGPoint(x: canvas.frame.minX + value.position[0], y: canvas.frame.minY + value.position[1])
         let fitting = modelValueButton.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         let size = CGSize(width: min(220, max(80, fitting.width)), height: max(44, fitting.height))
-        var obstacles = [top, railScroll, extrusionRailScroll, navigationScroll, historyActions, featureHistory, browserButton, viewButton, settingsButton, status, browserPanel, inspectorPanel]
-            .filter { !$0.isHidden }.map { $0.frame.insetBy(dx: -6, dy: -6) }
-        let safe = workspace.convert(view.safeAreaLayoutGuide.layoutFrame, from: view)
-        let bounds = WorkspaceLayout.chromeBounds(safeArea: safe, viewport: canvas.frame, useBottomSafeArea: useBottomSafeArea)
-            .intersection(canvas.frame).insetBy(dx: 8, dy: 8)
-        if let frame = ModelValuePlacement.resolve(anchor: anchor, size: size, bounds: bounds, obstacles: obstacles) {
+        let frame: CGRect?
+        if let move {
+            frame = move.controlFrame(at: anchor, size: size, bounds: bounds, obstacles: obstacles)
+        } else {
+            frame = ModelValuePlacement.resolve(anchor: anchor, size: size, bounds: bounds, obstacles: obstacles)
+        }
+        if let frame {
             modelValueButton.frame = frame
             modelValueButton.isHidden = false
-            modelValueButton.isEnabled = form.handleEntryEnabled && !form.hasLocalChanges && presentedViewController == nil
+            modelValueButton.isEnabled = form.handleEntryEnabled && !form.hasLocalChanges && presentedViewController == nil && (move == nil || moveControlsReady)
             obstacles.append(frame.insetBy(dx: -4, dy: -4))
         } else { modelValueButton.isHidden = true }
         if let button = form.resultButton {
@@ -2790,7 +2848,8 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
 
     private func editModelValue() {
         guard let value = modelValue, value.token == modellingToken, let form = modellingInspector,
-              form.handleEntryEnabled, !form.hasLocalChanges, presentedViewController == nil else { return }
+              form.handleEntryEnabled, !form.hasLocalChanges, presentedViewController == nil,
+              form.operation != "solid.move" || moveControlsReady else { return }
         let name = form.fields.first(where: { $0.key == value.parameter }).map { ModellingText.label($0.label) } ?? HandleText.text("edit_value")
         presentModelValue(parameter: value.parameter, expression: value.expression, units: value.units, name: name, source: modelValueButton)
     }
@@ -4590,6 +4649,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         // their presentation environment the saved preference, including System.
         viewIfLoaded?.window?.overrideUserInterfaceStyle = workspaceInterfaceStyle
         modelValueButton.overrideUserInterfaceStyle = handleButtonStyle
+        moveCopyButton.overrideUserInterfaceStyle = handleButtonStyle
         modellingInspector?.resultButton?.overrideUserInterfaceStyle = handleButtonStyle
         presentedViewController?.overrideUserInterfaceStyle = workspaceInterfaceStyle
         if let navigation = settingsPopover?.navigationController {
@@ -4820,6 +4880,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                                navHeight: contentHeight(navigationActions, width: available.navigation.width))
         if canvas.frame != resolved.canvas {
             canvas.cancelInput(); modelValue = nil; modelValueButton.isHidden = true
+            moveHandlePlacement = nil; moveCopyButton.isHidden = true
             sketchInput = nil; endpointActions.isHidden = true
         }
         top.frame = resolved.topBar; status.frame = resolved.status; canvas.frame = resolved.canvas
@@ -4902,8 +4963,8 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         inspectorScroll.frame = inspectorPanel.content.bounds
         browserPanel.accessibilityViewIsModal = compact && browserOpen
         inspectorPanel.accessibilityViewIsModal = compactPanelBlocksCanvas && compact && inspectorOpen
-        let modelControls: [UIView] = [modellingInspector?.resultButton, modelValueButton, endpointActions].compactMap { $0 }
-        workspace.accessibilityElements = resolved.floating ? [top, browserButton, contextualRail == nil ? railScroll : extrusionRailScroll, browserPanel, navigationScroll, inspectorPanel] + modelControls + [canvas, historyActions, settingsButton, featureHistory, status] : [top, railScroll, browserPanel, modelValueButton, endpointActions, canvas, inspectorPanel, featureHistory, status]
+        let modelControls: [UIView] = [modellingInspector?.resultButton, modelValueButton, moveCopyButton, endpointActions].compactMap { $0 }
+        workspace.accessibilityElements = resolved.floating ? [top, browserButton, contextualRail == nil ? railScroll : extrusionRailScroll, browserPanel, navigationScroll, inspectorPanel] + modelControls + [canvas, historyActions, settingsButton, featureHistory, status] : [top, railScroll, browserPanel] + modelControls + [canvas, inspectorPanel, featureHistory, status]
         updateAvailability()
         canvas.updateDrawableSize()
     }
@@ -4988,47 +5049,85 @@ private extension FoundationController {
             if root.accessibilityIdentifier == id { return root as? UIControl }
             return root.subviews.lazy.compactMap { control(id, in: $0) }.first
         }
+        func hittable(_ button: UIControl) -> Bool {
+            guard button.isEnabled, let window = button.window else { return false }
+            let point = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: window)
+            return window.hitTest(point, with: nil)?.isDescendant(of: button) == true
+        }
         func bodyNames() -> [String] { state?.rows.filter { $0.kind == "body" }.compactMap { $0.entity?.name } ?? [] }
-        func apply(_ form: ModellingInspector) {
-            guard let button = control("workspace-model-apply", in: form.footer), button.isEnabled else { finish("Apply unavailable"); return }
+        func enterDistance() {
             capture("copy")
-            button.sendActions(for: .touchUpInside)
-            wait("Apply copied body", until: { !self.modellingEditing && bodyNames().count == 2 && bodyNames().contains(original) &&
-                self.state?.modelling?.timeline.count == 2 && !self.canvas.displayingPreview }) {
-                capture("applied")
-                self.undoButton.sendActions(for: .touchUpInside)
-                wait("Undo copied body", until: { bodyNames() == [original] && self.state?.modelling?.timeline.count == 1 }) { finish() }
-            }
-        }
-        func drag(_ form: ModellingInspector) {
-            session.developmentGesture(.dragMoveX, source: .finger) { result in
-                if case .failure(let error) = result { finish(error.description); return }
-                wait("X handle preview", until: {
-                    guard case .string(let x) = form.params["translate_x"], x != "0 mm",
-                          form.params["translate_y"] == .string("0 mm"), form.params["translate_z"] == .string("0 mm") else { return false }
-                    translation = x
-                    return self.canvas.displayingPreview && form.handleEntryEnabled && !self.session.toolActivityInFlight
-                }) { apply(form) }
-            }
-        }
-        func exercise() {
-            session.developmentGesture(.doubleTapBody([10, 10, 20]), source: .indirect) { result in
-                if case .failure(let error) = result { finish(error.description); return }
-                wait("Selected body and Move inspector", until: {
-                    self.modellingInspector?.operation == "solid.move" && self.modellingInspector?.handleEntryEnabled == true &&
-                        self.state?.selection.count == 1 && self.state?.selection.first?.name == original
+            modelValueButton.sendActions(for: .touchUpInside)
+            wait("X distance editor", until: { self.modelValueEditor?.editor.field.isFirstResponder == true }) {
+                guard let popup = self.modelValueEditor, popup.parameter == "translate_x",
+                      let apply = control("workspace-expression-apply", in: popup.view) else { finish("Missing X distance editor"); return }
+                popup.editor.field.text = "-12 mm"
+                popup.editor.field.sendActions(for: .editingChanged)
+                wait("Signed distance preview", until: {
+                    self.modelValue?.parameter == "translate_x" && self.modelValue?.value == -12 && !popup.editor.busy
                 }) {
-                    guard let form = self.modellingInspector, let toggle = control("workspace-model-field-copy", in: form) as? UISwitch,
-                          !toggle.isOn, form.params["body"] == .string(original), self.scrim.isHidden,
-                          self.canvas.isUserInteractionEnabled else { finish("Copy, body selection or canvas access incorrect"); return }
-                    capture("selected")
-                    toggle.setOn(true, animated: false); toggle.sendActions(for: .valueChanged)
-                    wait("Create copy preview", until: { form.params["copy"] == .bool(true) && form.handleEntryEnabled && self.canvas.displayingPreview }) { drag(form) }
+                    capture("distance")
+                    apply.sendActions(for: .touchUpInside)
+                    wait("Apply copied body", until: { !self.modellingEditing && bodyNames().count == 2 && bodyNames().contains(original) &&
+                        self.state?.modelling?.timeline.count == 2 && !self.canvas.displayingPreview && self.presentedViewController == nil }) {
+                        capture("applied")
+                        self.undoButton.sendActions(for: .touchUpInside)
+                        wait("Undo copied body", until: { bodyNames() == [original] && self.state?.modelling?.timeline.count == 1 }) { finish() }
+                    }
                 }
             }
         }
+        func dragAxis(_ form: ModellingInspector) {
+            let y = form.params["translate_y"], z = form.params["translate_z"]
+            session.developmentGesture(.dragMoveX, source: .finger) { result in
+                if case .failure(let error) = result { finish(error.description); return }
+                wait("X handle distance", until: {
+                    guard self.modelValue?.parameter == "translate_x", case .string(let x) = form.params["translate_x"],
+                          form.params["translate_y"] == y, form.params["translate_z"] == z else { return false }
+                    translation = x
+                    return self.canvas.displayingPreview && hittable(self.modelValueButton)
+                }) { enterDistance() }
+            }
+        }
+        func dragCenter(_ form: ModellingInspector) {
+            let axes = ["translate_x", "translate_y", "translate_z"]
+            let before = form.params
+            session.developmentGesture(.dragMoveCenter, source: .pencil) { result in
+                if case .failure(let error) = result { finish(error.description); return }
+                wait("Free Pencil drag", until: {
+                    axes.filter { form.params[$0] != before[$0] }.count >= 2 && form.handleEntryEnabled &&
+                        self.canvas.displayingPreview && self.modelValueButton.isHidden && !self.session.toolActivityInFlight
+                }) { dragAxis(form) }
+            }
+        }
+        func secondClick() {
+            session.developmentGesture(.bodyTap([10, 10, 20], count: 2), source: .indirect) { result in
+                if case .failure(let error) = result { finish(error.description); return }
+                wait("Selected body and Move inspector", until: {
+                    self.modellingInspector?.operation == "solid.move" && self.modellingInspector?.handleEntryEnabled == true &&
+                        self.state?.selection.count == 1 && self.state?.selection.first?.name == original &&
+                        control("workspace-move-copy", in: self.workspace).map(hittable) == true
+                }) {
+                    guard let form = self.modellingInspector, let toggle = control("workspace-move-copy", in: self.workspace),
+                          !toggle.isSelected, form.params["body"] == .string(original),
+                          self.modelValueButton.isHidden, self.scrim.isHidden, self.canvas.isUserInteractionEnabled else {
+                        finish("Copy control, body selection or canvas access incorrect"); return
+                    }
+                    capture("selected")
+                    toggle.sendActions(for: .touchUpInside)
+                    wait("Create copy preview", until: { toggle.isSelected && form.params["copy"] == .bool(true) &&
+                        form.handleEntryEnabled && self.canvas.displayingPreview && !self.session.toolActivityInFlight }) { dragCenter(form) }
+                }
+            }
+        }
+        func exercise() {
+            session.developmentGesture(.bodyTap([10, 10, 20], count: 1), source: .indirect) { result in
+                if case .failure(let error) = result { finish(error.description); return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { secondClick() }
+            }
+        }
         guard session.currentProject == nil else { finish("Expected a disposable fixture"); return }
-        canvas.bodyMoveTapEnabled = true; compactInspector = true; compactToolControls = true
+        canvas.bodyMoveTapEnabled = true; extrudeOnFaceSelection = true; compactInspector = true; compactToolControls = true
         let commands: [(String, [String: Any])] = [("file.new", [:]),
             ("solid.box", ["length": 20, "width": 20, "height": 20, "body_name": original]),
             ("select.filter", ["filter": "auto"]), ("view.tool_handles", ["enabled": true]),

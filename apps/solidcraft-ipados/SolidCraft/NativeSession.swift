@@ -246,6 +246,7 @@ final class NativeSession {
     var onReferenceLabels: (([ReferenceLabelPresentation]) -> Void)?
     var onViewPresentation: ((ViewControlsPresentation) -> Void)?
     var onModelValue: ((ModelValuePresentation?) -> Void)?
+    var onMoveHandles: ((UInt64?, [String: [Double]]?, Bool) -> Void)?
     var onModelHandleSettled: ((UInt64, BridgeError?) -> Void)?
     var onModelDismissed: ((UInt64) -> Void)?
     var onModelApplyRequested: ((UInt64) -> Void)?
@@ -777,7 +778,7 @@ final class NativeSession {
     }
 
     func requestModelling(action: String, token: UInt64? = nil, operation: String? = nil, feature: UInt64? = nil,
-                          rollback: Bool? = nil, applyOnTapAway: Bool = false,
+                          rollback: Bool? = nil, applyOnTapAway: Bool = false, automaticFaceExtrude: Bool = false,
                           params: [String: PresentationJSON]? = nil, bodyMoveRequest: BodyMoveRequest? = nil,
                           completion: @escaping (Result<ModellingState, BridgeError>) -> Void) {
         guard alive, let ticket = lifecycle.ticket else { return }
@@ -789,6 +790,7 @@ final class NativeSession {
         if let feature { request["feature"] = feature }
         if let rollback { request["rollback"] = rollback }
         if applyOnTapAway { request["apply_on_tap_away"] = true }
+        if automaticFaceExtrude { request["automatic_face_extrude"] = true }
         if let bodyMoveRequest { request["body_move_request"] = bodyMoveRequest.parameters }
         if let params { request["params"] = params.mapValues(\.value) }
         do {
@@ -821,6 +823,7 @@ final class NativeSession {
 
     private func observeWorkspaceContext(_ viewport: BridgeState.ViewportReport) {
         if let view = viewport.viewPresentation { onViewPresentation?(view) }
+        if let token = viewport.input?.dismissed_model_token { onModelDismissed?(token) }
         if let request = viewport.input?.requested_body_move, request != lastBodyMoveRequest {
             lastBodyMoveRequest = request
             onBodyMoveRequested?(request)
@@ -829,7 +832,6 @@ final class NativeSession {
             lastModelApplyRequest = request
             onModelApplyRequested?(request[0])
         }
-        if let token = viewport.input?.dismissed_model_token { onModelDismissed?(token) }
         onSketchInput?(viewport.input?.sketch)
         let changed = lastWorkspaceDocument != viewport.document_id
             || lastWorkspaceRevision != viewport.geometry_revision
@@ -1226,7 +1228,7 @@ final class NativeSession {
         onStatus = nil
         onWorkspace = nil; onProjectChange = nil; onCommandWillBegin = nil
         onModelDismissed = nil; onModelApplyRequested = nil
-        onSketchInput = nil; onSketchAnnotations = nil; onConstraintIndicators = nil; onReferenceLabels = nil; onViewPresentation = nil; onModelValue = nil
+        onSketchInput = nil; onSketchAnnotations = nil; onConstraintIndicators = nil; onReferenceLabels = nil; onViewPresentation = nil; onModelValue = nil; onMoveHandles = nil
         // Engine work finishes before the display queue releases the retained layer/handle.
         engine.async { [state, lifecycle, display] in
             display.async { lifecycle.exclusive { state.close() } }
@@ -1254,6 +1256,7 @@ final class NativeSession {
                         self.onSketchAnnotations?(frame.viewport?.annotations ?? [])
                         self.onConstraintIndicators?(frame.viewport?.constraint_indicators ?? [])
                         self.onReferenceLabels?(frame.viewport?.reference_labels ?? [])
+                        self.onMoveHandles?(frame.viewport?.model_token, frame.viewport?.move_handles, frame.viewport?.model_handle_held == true)
                         self.onModelValue?(frame.viewport?.model_value)
                     }
                     #if DEBUG
@@ -1304,7 +1307,8 @@ final class NativeSession {
 
     enum DevelopmentGesture {
         case drag([Double], [Double])
-        case doubleTapBody([Double])
+        case bodyTap([Double], count: UInt32)
+        case dragMoveCenter
         case dragMoveX
     }
 
@@ -1331,8 +1335,14 @@ final class NativeSession {
                 switch gesture {
                 case .drag(let start, let end):
                     first = try project(start); last = try project(end)
-                case .doubleTapBody(let world):
+                case .bodyTap(let world, _):
                     first = try project(world); last = first
+                case .dragMoveCenter:
+                    guard let center = report.move_handles?["center"], center.count == 2 else {
+                        throw BridgeError(code: "body_move_check", message: "Missing free move grip")
+                    }
+                    first = center
+                    last = [center[0] + 32, center[1] - 21]
                 case .dragMoveX:
                     guard let center = report.move_handles?["center"], let x = report.move_handles?["x"],
                           center.count == 2, x.count == 2, hypot(x[0] - center[0], x[1] - center[1]) > 5 else {
@@ -1354,8 +1364,8 @@ final class NativeSession {
                         sample.tap_count = tap; sample.body_move_tap = tap == 2
                         self.record(sample)
                     }
-                    if case .doubleTapBody = gesture {
-                        for tap in 1...UInt32(2) { send(.began, fraction: 0, tap: tap); send(.ended, fraction: 0, tap: tap) }
+                    if case .bodyTap(_, let count) = gesture {
+                        send(.began, fraction: 0, tap: count); send(.ended, fraction: 0, tap: count)
                         completion(.success(())); return
                     }
                     send(.began, fraction: 0)
@@ -2042,9 +2052,9 @@ private final class BridgeState {
             return ViewControlsPresentation(origin: origin, grid: grid, planar: planar, camera: camera)
         }
         let model_value: ModelValuePresentation?
-        #if DEBUG
+        let model_token: UInt64?
+        let model_handle_held: Bool?
         let move_handles: [String: [Double]]?
-        #endif
         let selection: [Entity]
         let hover: Entity?
         let geometry_revision: UInt64?
