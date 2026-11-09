@@ -268,21 +268,21 @@ struct ProjectLibraryIcon: Codable, Hashable {
 /// successful applications, independently of the design's current membership.
 struct ProjectIconPreferences {
     static let key = "SolidCraft.projects.iconPreferences"
-    private let defaults: UserDefaults
+    private let defaults: UserDefaults?
     private struct State: Codable {
         var version = 1
         var favorites: [ProjectLibraryIcon] = []
         var uses: [String: Int] = [:]
     }
 
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    init(defaults: UserDefaults? = NativeEnvironment.current.preferences) { self.defaults = defaults }
 
     private static func supported(_ icon: ProjectLibraryIcon) -> Bool {
         icon.isValid && (icon.emojiText != nil || ProjectLibraryIcon.common.contains(icon))
     }
 
     private func load() -> State {
-        guard let data = defaults.data(forKey: Self.key), data.count <= 2 * 1024 * 1024,
+        guard let data = defaults?.data(forKey: Self.key), data.count <= 2 * 1024 * 1024,
               let decoded = try? JSONDecoder().decode(State.self, from: data), decoded.version == 1 else { return State() }
         var result = State()
         var seen: Set<ProjectLibraryIcon> = []
@@ -295,7 +295,7 @@ struct ProjectIconPreferences {
 
     private func save(_ state: State) {
         guard let data = try? JSONEncoder().encode(state), data.count <= 2 * 1024 * 1024 else { return }
-        defaults.set(data, forKey: Self.key)
+        defaults?.set(data, forKey: Self.key)
     }
 
     var favorites: [ProjectLibraryIcon] { load().favorites }
@@ -496,15 +496,15 @@ struct ProjectLibraryContents: Equatable {
 struct ProjectLibrary {
     let root: URL
     static let showBrowserOnLaunchKey = "SolidCraft.projects.showBrowserOnLaunch"
-    static func showsBrowserOnLaunch(defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: showBrowserOnLaunchKey) as? Bool ?? false
+    static func showsBrowserOnLaunch(defaults: UserDefaults? = NativeEnvironment.current.preferences) -> Bool {
+        defaults?.object(forKey: showBrowserOnLaunchKey) as? Bool ?? false
     }
     static let maximumImportBytes: Int64 = 512 * 1024 * 1024
     static let nativeExtensions: Set<String> = ["sc", "solidcraft"]
     static let importExtensions = nativeExtensions.union(["step", "stp", "stl", "obj", "3mf"])
 
-    static func applicationLibrary() throws -> Self {
-        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    static func applicationLibrary(in environment: NativeEnvironment = .current) throws -> Self {
+        let support = try environment.supportDirectory()
         return Self(root: support.appendingPathComponent("SolidCraft/Projects", isDirectory: true))
     }
 

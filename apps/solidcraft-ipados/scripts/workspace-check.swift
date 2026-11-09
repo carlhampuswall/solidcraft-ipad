@@ -7,7 +7,41 @@ struct WorkspaceChecks {
         if !condition() { throw NSError(domain: "WorkspaceChecks", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
     }
 
+    private static func checkLaunchEnvironment() throws {
+        try require(NativeEnvironment.current.preferences === UserDefaults.standard &&
+                    NativeEnvironment.current.diagnosticDirectory == nil, "normal launches lost the application domain")
+        let suite = "SolidCraft-Environment-Check-" + UUID().uuidString
+        let firstCheck = NativeEnvironment.diagnostic(suite: suite)
+        let checkLibrary = try ProjectLibrary.applicationLibrary(in: firstCheck)
+        let firstRoot = try firstCheck.supportDirectory()
+        defer { try? FileManager.default.removeItem(at: firstRoot) }
+        guard let settings = firstCheck.preferences else { throw ProjectLibrary.failure("missing_test_suite") }
+        defer { settings.removePersistentDomain(forName: suite) }
+        let key = suite + ".selection"
+        settings.set("diagnostic selection", forKey: key)
+        let scratch = try checkLibrary.reserve(name: "Disposable")
+        try Data("isolated".utf8).write(to: scratch.file)
+        try Data("working".utf8).write(to: scratch.recoveryFile)
+        let legacy = checkLibrary.root.deletingLastPathComponent().appendingPathComponent("Modelling.solidcraft")
+        try Data("legacy".utf8).write(to: legacy)
+        try require(UserDefaults.standard.object(forKey: key) == nil && checkLibrary.root == firstRoot.appendingPathComponent("SolidCraft/Projects", isDirectory: true),
+                    "diagnostics escaped their preference or storage domain")
+        guard let icon = ProjectLibraryIcon.emoji("🚗") else { throw ProjectLibrary.failure("missing_emoji_fixture") }
+        let unavailablePreferences = ProjectIconPreferences(defaults: nil)
+        unavailablePreferences.toggleFavorite(icon)
+        try require(unavailablePreferences.favorites.isEmpty, "missing diagnostic defaults fell through to user preferences")
+        let restarted = NativeEnvironment.diagnostic(suite: suite)
+        let restartedLibrary = try ProjectLibrary.applicationLibrary(in: restarted)
+        let restartedRoot = try restarted.supportDirectory()
+        defer { try? FileManager.default.removeItem(at: restartedRoot) }
+        let restoredProjects = try restartedLibrary.projects()
+        try require(restarted.preferences?.object(forKey: key) == nil && restartedRoot != firstRoot && restoredProjects.isEmpty &&
+                    !FileManager.default.fileExists(atPath: restartedLibrary.root.deletingLastPathComponent().appendingPathComponent("Modelling.solidcraft").path),
+                    "a restarted diagnostic restored preferences, project recovery or a legacy file from a previous run")
+    }
+
     static func main() throws {
+        try checkLaunchEnvironment()
         try require(NativeText.catalogueIDs(for: "zh-Hant-TW").first == "zh-TW" &&
                     NativeText.catalogueIDs(for: "zh-HK").first == "zh-TW" &&
                     NativeText.catalogueIDs(for: "zh-Hans-TW") == ["zh"],

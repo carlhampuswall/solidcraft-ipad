@@ -15,7 +15,7 @@ Keep subsequent work on the shared `develop` checkout.
 | --- | --- |
 | Development tooling, build integration and assets | Reviewed. Task protocol, CI grading, resources, assets and catalogue lists checked. |
 | Project library, references and browser | Reviewed. Reference polling, legacy links and export cleanup verified. |
-| Native workspace, input, session lifecycle and presentation | Production host checked. Diagnostic isolation and physical STEP-sharing verification pending. |
+| Native workspace, input, session lifecycle and presentation | Production host and diagnostic isolation checked. Physical STEP-sharing verification pending. |
 | Rust session, bridge, renderer and native ABI | Reviewed. Adapter tests graded, Clippy, wasm, native linking and project-insertion render proof checked. |
 | Fork edits to shared crates and dependency integration | Reviewed. Embedded import contract and multi-plane Extrude fixed. |
 
@@ -97,3 +97,13 @@ file ownership, legacy links and redraw coalescing. The unsigned iPad build,
 wasm adapter check and dependency-boundary check passed. The Mac GPU proof
 inserted a linked project, updated its source, reopened the saved design and
 verified both bodies. Local captures are under `target/ipados-review/`.
+
+### Device diagnostic isolation
+
+Debug check launches use a separate preferences suite and a temporary project
+library, including legacy and recovery paths. Restarting an interrupted check
+gets clean state. Ordinary launches retain the app's saved settings and library.
+Frame-driven sketch diagnostics time out with a failure, and cancelled checks
+or failed evidence writes can no longer report success on the affected paths.
+The final unsigned build, preference and library isolation harness, and native
+resource checks passed.

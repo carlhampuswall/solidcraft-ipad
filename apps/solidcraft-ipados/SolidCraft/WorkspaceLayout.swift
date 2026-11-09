@@ -83,7 +83,7 @@ enum HistoryFeatureEmphasis {
 enum ToolLabels {
     static let key = "SolidCraft.workspace.showToolLabels"
     static func restored(_ value: Bool?) -> Bool { value ?? true }
-    static var current: Bool { restored(UserDefaults.standard.object(forKey: key) as? Bool) }
+    static var current: Bool { restored(NativeEnvironment.current.preferences?.object(forKey: key) as? Bool) }
     static func railWidth(enabled: Bool, largeText: Bool) -> CGFloat {
         enabled ? (largeText ? 220 : 164) : (largeText ? 56 : 52)
     }
@@ -195,7 +195,7 @@ enum DragResolution {
         guard let value, options.contains(value) else { return 0.1 }
         return value
     }
-    static var current: Double { restored(UserDefaults.standard.object(forKey: key) as? Double) }
+    static var current: Double { restored(NativeEnvironment.current.preferences?.object(forKey: key) as? Double) }
     static func snapped(_ value: Double, units: String, step: Double) -> Double {
         guard units == "mm", value.isFinite, step.isFinite, step > 0 else { return value }
         let scale = 1 / step

@@ -27,7 +27,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     private let extrusionRailScroll = ContextualRailScrollView()
     private var pendingDraftApply: ModellingSubmission?
     private var draftAppliesOnTapAway = false
-    private var applySolidOnTapAway = UserDefaults.standard.object(forKey: "SolidCraft.workspace.applySolidOnTapAway") as? Bool ?? true
+    private var applySolidOnTapAway = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.applySolidOnTapAway") as? Bool ?? true
     private weak var resultPicker: ExtrudeResultPicker?
     private let navigationScroll = UIScrollView()
     private let navigationActions = WorkspaceToolStack()
@@ -35,8 +35,8 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     private var navigationQuickAccess: QuickAccessBar?
     private var additionalQuickTools: [String: WorkspaceButton] = [:]
     private var additionalNavigationTools: [String: WorkspaceButton] = [:]
-    private var customizeToolbars = UserDefaults.standard.object(forKey: "SolidCraft.workspace.quickAccess.enabled") as? Bool ?? true
-    private var holdInMore = UserDefaults.standard.object(forKey: "SolidCraft.workspace.quickAccess.holdInMore") as? Bool ?? true
+    private var customizeToolbars = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.quickAccess.enabled") as? Bool ?? true
+    private var holdInMore = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.quickAccess.holdInMore") as? Bool ?? true
     private weak var navigationOverflow: QuickAccessOverflowController?
     private var showToolLabels = ToolLabels.current
     private lazy var navigationMoreButton = WorkspaceButton(QuickAccessText.text("more")) { [weak self] in self?.showNavigationMore() }
@@ -127,9 +127,9 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     private var edgeSelectorContext: (document: String, revision: UInt64)?
     private enum AutomaticModellingSource { case extrude, edges }
     private var historyActivation: (feature: UInt64, document: String)?
-    private var editSketchOnHistorySelection = SketchHeaderAction.immediateEditing(UserDefaults.standard.object(forKey: SketchHeaderAction.immediateEditingKey) as? Bool)
-    private var highlightHistorySelection = HistoryFeatureEmphasis.enabled(UserDefaults.standard.object(forKey: HistoryFeatureEmphasis.preferenceKey) as? Bool)
-    private var rollbackFeatureEditing = ModellingFormPresentation.rollbackEditing(UserDefaults.standard.object(forKey: ModellingFormPresentation.rollbackEditingKey) as? Bool)
+    private var editSketchOnHistorySelection = SketchHeaderAction.immediateEditing(NativeEnvironment.current.preferences?.object(forKey: SketchHeaderAction.immediateEditingKey) as? Bool)
+    private var highlightHistorySelection = HistoryFeatureEmphasis.enabled(NativeEnvironment.current.preferences?.object(forKey: HistoryFeatureEmphasis.preferenceKey) as? Bool)
+    private var rollbackFeatureEditing = ModellingFormPresentation.rollbackEditing(NativeEnvironment.current.preferences?.object(forKey: ModellingFormPresentation.rollbackEditingKey) as? Bool)
     private var issuingHistoryPlaybackCommand = false
     private var historyPlaybackGeneration: UInt64 = 0
     private var historyPlaybackFrame: (document: String, position: Int, complete: (Bool) -> Void)?
@@ -141,8 +141,8 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     private var browserAnimationGeneration: UInt64 = 0
     private var browserControlsEnabled: Bool?
     private var inspectorOpen = false
-    private var multiple = UserDefaults.standard.object(forKey: "SolidCraft.workspace.multipleSelection") as? Bool ?? true
-    private var filter = WorkspaceSelectionFilter(storedValue: UserDefaults.standard.string(forKey: "SolidCraft.workspace.selectionFilter"))
+    private var multiple = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.multipleSelection") as? Bool ?? true
+    private var filter = WorkspaceSelectionFilter(storedValue: NativeEnvironment.current.preferences?.string(forKey: "SolidCraft.workspace.selectionFilter"))
     private var perspective = false
     private weak var viewControlsPopover: WorkspaceViewPopover?
     private var viewPresentation: ViewControlsPresentation?
@@ -255,50 +255,50 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     // Toolbar and browser placement are fixed; ignore saved legacy preferences.
     private let railRight = false
     private static let handleButtonAppearanceKey = "SolidCraft.workspace.numericMenusFollowAppearance"
-    private var handleButtonsFollowAppearance = UserDefaults.standard.bool(forKey: handleButtonAppearanceKey)
-    private var appearance = (UserDefaults.standard.object(forKey: "SolidCraft.workspace.appearance") as? Int) ?? 2
+    private var handleButtonsFollowAppearance = (NativeEnvironment.current.preferences?.bool(forKey: handleButtonAppearanceKey) ?? false)
+    private var appearance = (NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.appearance") as? Int) ?? 2
     // The floating workspace is the only supported presentation; ignore saved legacy values.
     private let compactChrome = true
-    private var homeToolbar = UserDefaults.standard.object(forKey: "SolidCraft.workspace.homeToolbar") as? Bool ?? true
-    private var compactInspector = UserDefaults.standard.object(forKey: "SolidCraft.workspace.compactInspector") as? Bool ?? true
-    private var compactToolControls = ModellingFormPresentation.compactToolControls(UserDefaults.standard.object(forKey: ModellingFormPresentation.compactToolControlsKey) as? Bool)
-    private var tuckExtrudeOptions = UserDefaults.standard.object(forKey: ModellingFormPresentation.tuckExtrudeOptionsKey) as? Bool ?? true
-    private var useBottomSafeArea = UserDefaults.standard.object(forKey: "SolidCraft.workspace.useBottomSafeArea") as? Bool ?? true
-    private var pinnedBrowser = UserDefaults.standard.bool(forKey: "SolidCraft.workspace.pinnedBrowser")
-    private var featuresInBrowser = BrowserFeatureVisibility.restored(UserDefaults.standard.object(forKey: BrowserFeatureVisibility.key) as? Bool)
+    private var homeToolbar = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.homeToolbar") as? Bool ?? true
+    private var compactInspector = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.compactInspector") as? Bool ?? true
+    private var compactToolControls = ModellingFormPresentation.compactToolControls(NativeEnvironment.current.preferences?.object(forKey: ModellingFormPresentation.compactToolControlsKey) as? Bool)
+    private var tuckExtrudeOptions = NativeEnvironment.current.preferences?.object(forKey: ModellingFormPresentation.tuckExtrudeOptionsKey) as? Bool ?? true
+    private var useBottomSafeArea = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.useBottomSafeArea") as? Bool ?? true
+    private var pinnedBrowser = (NativeEnvironment.current.preferences?.bool(forKey: "SolidCraft.workspace.pinnedBrowser") ?? false)
+    private var featuresInBrowser = BrowserFeatureVisibility.restored(NativeEnvironment.current.preferences?.object(forKey: BrowserFeatureVisibility.key) as? Bool)
     private let leftBrowser = true
-    private var diagnostics = UserDefaults.standard.bool(forKey: "SolidCraft.workspace.diagnostics")
-    private var gridVisible = UserDefaults.standard.object(forKey: "SolidCraft.workspace.gridVisible") as? Bool ?? true
-    private var verticalGrid = UserDefaults.standard.object(forKey: "SolidCraft.workspace.verticalGrid") as? Bool ?? false
-    private var integratedGridAxes = UserDefaults.standard.object(forKey: "SolidCraft.workspace.integratedGridAxes") as? Bool ?? true
-    private var vibrantAxes = UserDefaults.standard.bool(forKey: "SolidCraft.workspace.vibrantAxes")
-    private var originInBrowser = UserDefaults.standard.object(forKey: "SolidCraft.workspace.originInBrowser") as? Bool ?? false
+    private var diagnostics = (NativeEnvironment.current.preferences?.bool(forKey: "SolidCraft.workspace.diagnostics") ?? false)
+    private var gridVisible = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.gridVisible") as? Bool ?? true
+    private var verticalGrid = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.verticalGrid") as? Bool ?? false
+    private var integratedGridAxes = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.integratedGridAxes") as? Bool ?? true
+    private var vibrantAxes = (NativeEnvironment.current.preferences?.bool(forKey: "SolidCraft.workspace.vibrantAxes") ?? false)
+    private var originInBrowser = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.originInBrowser") as? Bool ?? false
     private var resetChromeOffsets = false
-    private var sketchRotationSnap = UserDefaults.standard.object(forKey: "SolidCraft.workspace.sketchRotationSnap") as? Bool ?? true
-    private var twoFingerTwist = UserDefaults.standard.object(forKey: "SolidCraft.workspace.twoFingerTwist") as? Bool ?? true
-    private var viewpointOrbit = UserDefaults.standard.object(forKey: "SolidCraft.workspace.viewpointOrbit") as? Bool ?? true
+    private var sketchRotationSnap = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.sketchRotationSnap") as? Bool ?? true
+    private var twoFingerTwist = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.twoFingerTwist") as? Bool ?? true
+    private var viewpointOrbit = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.viewpointOrbit") as? Bool ?? true
     private var dragStepMM = DragResolution.current
-    private var directHandles = UserDefaults.standard.object(forKey: "SolidCraft.workspace.directHandles") as? Bool ?? true
-    private var automaticSubtract = UserDefaults.standard.object(forKey: "SolidCraft.workspace.automaticSubtract") as? Bool ?? true
-    private var extrusionDragOutline = UserDefaults.standard.object(forKey: "SolidCraft.workspace.extrusionDragOutline") as? Bool ?? true
-    private var inlineDimensions = UserDefaults.standard.object(forKey: "SolidCraft.workspace.inlineDimensions") as? Bool ?? true
-    private var freeDimensions = UserDefaults.standard.object(forKey: "SolidCraft.workspace.freeDimensions") as? Bool ?? true
-    private var distinguishDimensions = UserDefaults.standard.object(forKey: "SolidCraft.workspace.distinguishDimensions") as? Bool ?? true
-    private var repeatRectangles = UserDefaults.standard.object(forKey: "SolidCraft.workspace.repeatRectangles") as? Bool ?? false
-    private var constructionDashes = UserDefaults.standard.object(forKey: "SolidCraft.workspace.constructionDashes") as? Bool ?? true
-    private var constrainedGreen = UserDefaults.standard.object(forKey: "SolidCraft.workspace.constrainedGreen") as? Bool ?? true
-    private var cancelToolsOnDismiss = UserDefaults.standard.object(forKey: "SolidCraft.workspace.cancelToolsOnDismiss") as? Bool ?? true
-    private var extrudeOnSketchSelection = UserDefaults.standard.object(forKey: "SolidCraft.workspace.extrudeOnSketchSelection") as? Bool ?? true
-    private var extrudeOnFaceSelection = UserDefaults.standard.object(forKey: "SolidCraft.workspace.extrudeOnFaceSelection") as? Bool ?? true
-    private var edgeToolsOnSelection = EdgeToolSelection.restored(UserDefaults.standard.object(forKey: EdgeToolSelection.key) as? Bool)
-    private var automaticExtrudeDepth = UserDefaults.standard.bool(forKey: ModellingFormPresentation.automaticExtrudeDepthKey)
-    private var edgeLengthReadout = EdgeLengthReadout.restored(UserDefaults.standard.object(forKey: EdgeLengthReadout.key) as? Bool)
-    private var edgeDiameterReadout = EdgeLengthReadout.diameterRestored(UserDefaults.standard.object(forKey: EdgeLengthReadout.diameterKey) as? Bool)
-    private var visualPlaneSelection = UserDefaults.standard.object(forKey: "SolidCraft.workspace.visualPlaneSelection") as? Bool ?? true
-    private var revealSketchPlanes = UserDefaults.standard.object(forKey: "SolidCraft.workspace.revealSketchPlanes") as? Bool ?? true
-    private var legacyOriginPlanes = UserDefaults.standard.bool(forKey: "SolidCraft.workspace.legacyOriginPlanes")
-    private var axisLabelsVisible = UserDefaults.standard.bool(forKey: "SolidCraft.workspace.axisLabels")
-    private var originVisibility = UserDefaults.standard.dictionary(forKey: "SolidCraft.workspace.originVisibility") as? [String: Bool] ?? [:]
+    private var directHandles = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.directHandles") as? Bool ?? true
+    private var automaticSubtract = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.automaticSubtract") as? Bool ?? true
+    private var extrusionDragOutline = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.extrusionDragOutline") as? Bool ?? true
+    private var inlineDimensions = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.inlineDimensions") as? Bool ?? true
+    private var freeDimensions = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.freeDimensions") as? Bool ?? true
+    private var distinguishDimensions = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.distinguishDimensions") as? Bool ?? true
+    private var repeatRectangles = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.repeatRectangles") as? Bool ?? false
+    private var constructionDashes = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.constructionDashes") as? Bool ?? true
+    private var constrainedGreen = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.constrainedGreen") as? Bool ?? true
+    private var cancelToolsOnDismiss = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.cancelToolsOnDismiss") as? Bool ?? true
+    private var extrudeOnSketchSelection = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.extrudeOnSketchSelection") as? Bool ?? true
+    private var extrudeOnFaceSelection = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.extrudeOnFaceSelection") as? Bool ?? true
+    private var edgeToolsOnSelection = EdgeToolSelection.restored(NativeEnvironment.current.preferences?.object(forKey: EdgeToolSelection.key) as? Bool)
+    private var automaticExtrudeDepth = (NativeEnvironment.current.preferences?.bool(forKey: ModellingFormPresentation.automaticExtrudeDepthKey) ?? false)
+    private var edgeLengthReadout = EdgeLengthReadout.restored(NativeEnvironment.current.preferences?.object(forKey: EdgeLengthReadout.key) as? Bool)
+    private var edgeDiameterReadout = EdgeLengthReadout.diameterRestored(NativeEnvironment.current.preferences?.object(forKey: EdgeLengthReadout.diameterKey) as? Bool)
+    private var visualPlaneSelection = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.visualPlaneSelection") as? Bool ?? true
+    private var revealSketchPlanes = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.revealSketchPlanes") as? Bool ?? true
+    private var legacyOriginPlanes = (NativeEnvironment.current.preferences?.bool(forKey: "SolidCraft.workspace.legacyOriginPlanes") ?? false)
+    private var axisLabelsVisible = (NativeEnvironment.current.preferences?.bool(forKey: "SolidCraft.workspace.axisLabels") ?? false)
+    private var originVisibility = NativeEnvironment.current.preferences?.dictionary(forKey: "SolidCraft.workspace.originVisibility") as? [String: Bool] ?? [:]
     private static let originItems = ["O", "X", "Y", "Z", "XY", "XZ", "YZ"]
     private static let originAxes = ["X", "Y", "Z"]
     private static let originPlanes = ["XY", "XZ", "YZ"]
@@ -505,9 +505,9 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             }
         }
         canvas.onResize = { [weak self] in self?.updateSurface() }
-        canvas.connectedEdgeSelectionEnabled = UserDefaults.standard.object(forKey: "SolidCraft.workspace.connectedEdgeSelection") as? Bool ?? true
-        canvas.bodyMoveTapEnabled = UserDefaults.standard.object(forKey: BodyMoveRequest.preferenceKey) as? Bool ?? true
-        canvas.historyGesturesEnabled = UserDefaults.standard.object(forKey: "SolidCraft.workspace.historyGestures") as? Bool ?? true
+        canvas.connectedEdgeSelectionEnabled = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.connectedEdgeSelection") as? Bool ?? true
+        canvas.bodyMoveTapEnabled = NativeEnvironment.current.preferences?.object(forKey: BodyMoveRequest.preferenceKey) as? Bool ?? true
+        canvas.historyGesturesEnabled = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.historyGestures") as? Bool ?? true
         canvas.onUndo = { [weak self] in
             guard let self, self.active, self.undoButton.isEnabled else { return }
             self.run("edit.undo")
@@ -1695,7 +1695,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             self.viewControlPending = false
             if case .success = result {
                 for item in items { self.originVisibility[item] = visible }
-                UserDefaults.standard.set(self.originVisibility, forKey: "SolidCraft.workspace.originVisibility")
+                NativeEnvironment.current.preferences?.set(self.originVisibility, forKey: "SolidCraft.workspace.originVisibility")
             }
             self.table.reloadData(); self.rebuildViewMenu()
         }
@@ -1715,7 +1715,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             self.viewControlPending = false
             if case .success = result {
                 self.gridVisible = visible
-                UserDefaults.standard.set(visible, forKey: "SolidCraft.workspace.gridVisible")
+                NativeEnvironment.current.preferences?.set(visible, forKey: "SolidCraft.workspace.gridVisible")
             }
             self.rebuildViewMenu()
         }
@@ -1731,7 +1731,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             self.viewControlPending = false
             if case .success = result {
                 self.verticalGrid = enabled
-                UserDefaults.standard.set(enabled, forKey: "SolidCraft.workspace.verticalGrid")
+                NativeEnvironment.current.preferences?.set(enabled, forKey: "SolidCraft.workspace.verticalGrid")
             }
             self.table.reloadData(); self.rebuildViewMenu()
         }
@@ -1747,7 +1747,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             self.viewControlPending = false
             if case .success = result {
                 self.integratedGridAxes = enabled
-                UserDefaults.standard.set(enabled, forKey: "SolidCraft.workspace.integratedGridAxes")
+                NativeEnvironment.current.preferences?.set(enabled, forKey: "SolidCraft.workspace.integratedGridAxes")
             }
             self.table.reloadData(); self.rebuildViewMenu()
         }
@@ -1762,7 +1762,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             self.viewControlPending = false
             if case .success = result {
                 self.vibrantAxes = enabled
-                UserDefaults.standard.set(enabled, forKey: "SolidCraft.workspace.vibrantAxes")
+                NativeEnvironment.current.preferences?.set(enabled, forKey: "SolidCraft.workspace.vibrantAxes")
             }
             self.rebuildViewMenu()
         }
@@ -1860,7 +1860,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         panel.onAxisLabels = { [weak self] in
             guard let self else { return }
             self.axisLabelsVisible.toggle()
-            UserDefaults.standard.set(self.axisLabelsVisible, forKey: "SolidCraft.workspace.axisLabels")
+            NativeEnvironment.current.preferences?.set(self.axisLabelsVisible, forKey: "SolidCraft.workspace.axisLabels")
             self.showReferenceLabels(self.latestReferenceLabels)
             self.rebuildViewMenu()
         }
@@ -1883,7 +1883,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             self.viewControlPending = false
             if case .success = result {
                 self.legacyOriginPlanes = enabled
-                UserDefaults.standard.set(enabled, forKey: "SolidCraft.workspace.legacyOriginPlanes")
+                NativeEnvironment.current.preferences?.set(enabled, forKey: "SolidCraft.workspace.legacyOriginPlanes")
             }
             self.rebuildViewMenu()
         }
@@ -1891,7 +1891,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
 
     private func toggleOriginInModel() {
         originInBrowser.toggle()
-        UserDefaults.standard.set(originInBrowser, forKey: "SolidCraft.workspace.originInBrowser")
+        NativeEnvironment.current.preferences?.set(originInBrowser, forKey: "SolidCraft.workspace.originInBrowser")
         updateRows(); rebuildMenus()
     }
 
@@ -1918,7 +1918,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             self.viewControlPending = false
             if case .success = result {
                 self.twoFingerTwist = enabled
-                UserDefaults.standard.set(enabled, forKey: "SolidCraft.workspace.twoFingerTwist")
+                NativeEnvironment.current.preferences?.set(enabled, forKey: "SolidCraft.workspace.twoFingerTwist")
             }
             self.rebuildMenus()
         }
@@ -2906,7 +2906,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
               presentedViewController == nil, pending.isEmpty else { return }
         projectsStartupHandled = true
         // Keep opt-in diagnostics on their disposable fixture and out of the library.
-        guard !ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--") && $0.contains("-check") && $0 != "--projects-check" && $0 != "--project-drag-check" }),
+        guard NativeEnvironment.current.diagnosticDirectory == nil || ProcessInfo.processInfo.arguments.contains("--projects-check") || ProcessInfo.processInfo.arguments.contains("--project-drag-check"),
               ProjectLibrary.showsBrowserOnLaunch() else { return }
         if ProcessInfo.processInfo.arguments.contains("--projects-check"), session.currentProject == nil { return }
         showProjects()
@@ -3902,7 +3902,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             switch result {
             case .success:
                 self.multiple = enabled
-                UserDefaults.standard.set(enabled, forKey: "SolidCraft.workspace.multipleSelection")
+                NativeEnvironment.current.preferences?.set(enabled, forKey: "SolidCraft.workspace.multipleSelection")
                 self.rebuildInspector(); self.rebuildMenus()
             case .failure(let error): self.showFailure(error)
             }
@@ -4245,7 +4245,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                     switch result {
                     case .success:
                         self.filter = option
-                        UserDefaults.standard.set(name, forKey: "SolidCraft.workspace.selectionFilter")
+                        NativeEnvironment.current.preferences?.set(name, forKey: "SolidCraft.workspace.selectionFilter")
                         self.rebuildMenus()
                     case .failure(let error): self.showFailure(error)
                     }
@@ -4258,7 +4258,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         let appearances = ["system", "light", "dark"].enumerated().map { index, key in
             UIAction(title: WorkspaceStyle.text(key), state: appearance == index ? .on : .off) { [weak self] _ in
                 guard let self else { return }; self.appearance = index
-                UserDefaults.standard.set(index, forKey: "SolidCraft.workspace.appearance")
+                NativeEnvironment.current.preferences?.set(index, forKey: "SolidCraft.workspace.appearance")
                 self.applyAppearance(); self.rebuildMenus()
             }
         }
@@ -4266,7 +4266,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             subtitle: WorkspaceStyle.text("show_tool_labels_help"), state: showToolLabels ? .on : .off) { [weak self] _ in
             guard let self else { return }
             self.canvas.cancelInput(); self.showToolLabels.toggle()
-            UserDefaults.standard.set(self.showToolLabels, forKey: ToolLabels.key)
+            NativeEnvironment.current.preferences?.set(self.showToolLabels, forKey: ToolLabels.key)
             func refresh(_ view: UIView) {
                 (view as? WorkspaceButton)?.refreshExternalToolLabelPreference()
                 view.subviews.forEach(refresh)
@@ -4279,21 +4279,21 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             guard let self, WorkspaceFocusPolicy.documentShortcutsEnabled(textEntryActive: self.textEntryActive, numericEditActive: self.numericEditing) else { return }
             self.canvas.cancelInput()
             self.canvas.connectedEdgeSelectionEnabled.toggle()
-            UserDefaults.standard.set(self.canvas.connectedEdgeSelectionEnabled, forKey: "SolidCraft.workspace.connectedEdgeSelection")
+            NativeEnvironment.current.preferences?.set(self.canvas.connectedEdgeSelectionEnabled, forKey: "SolidCraft.workspace.connectedEdgeSelection")
             self.rebuildMenus()
         }
         let bodyMove = UIAction(title: WorkspaceStyle.text("double_tap_body_move"), state: canvas.bodyMoveTapEnabled ? .on : .off) { [weak self] _ in
             guard let self else { return }
             self.canvas.cancelInput()
             self.canvas.bodyMoveTapEnabled.toggle()
-            UserDefaults.standard.set(self.canvas.bodyMoveTapEnabled, forKey: BodyMoveRequest.preferenceKey)
+            NativeEnvironment.current.preferences?.set(self.canvas.bodyMoveTapEnabled, forKey: BodyMoveRequest.preferenceKey)
             self.rebuildMenus()
         }
         let historyGestures = UIAction(title: WorkspaceStyle.text("history_gestures"), state: canvas.historyGesturesEnabled ? .on : .off) { [weak self] _ in
             guard let self else { return }
             self.canvas.cancelInput()
             self.canvas.historyGesturesEnabled.toggle()
-            UserDefaults.standard.set(self.canvas.historyGesturesEnabled, forKey: "SolidCraft.workspace.historyGestures")
+            NativeEnvironment.current.preferences?.set(self.canvas.historyGesturesEnabled, forKey: "SolidCraft.workspace.historyGestures")
             self.rebuildMenus()
         }
         let rotationSnap = UIAction(title: WorkspaceStyle.text("sketch_rotation_snap"), attributes: numericEditing || modellingEditing ? .disabled : [], state: sketchRotationSnap ? .on : .off) { [weak self] _ in
@@ -4303,7 +4303,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             self.session.command("view.sketch_rotation_snap", params: ["enabled": enabled]) { [weak self] result in
                 guard let self, case .success = result else { return }
                 self.sketchRotationSnap = enabled
-                UserDefaults.standard.set(enabled, forKey: "SolidCraft.workspace.sketchRotationSnap")
+                NativeEnvironment.current.preferences?.set(enabled, forKey: "SolidCraft.workspace.sketchRotationSnap")
                 self.rebuildMenus()
             }
         }
@@ -4315,7 +4315,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                 self.session.command("view.drag_precision", params: ["step_mm": step]) { [weak self] result in
                     guard let self, case .success = result else { return }
                     self.dragStepMM = step
-                    UserDefaults.standard.set(step, forKey: DragResolution.key)
+                    NativeEnvironment.current.preferences?.set(step, forKey: DragResolution.key)
                     self.rebuildMenus()
                 }
             }
@@ -4324,19 +4324,19 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                                    attributes: modellingEditing ? .disabled : [], state: applySolidOnTapAway ? .on : .off) { [weak self] _ in
             guard let self, !self.modellingEditing else { return }
             self.applySolidOnTapAway.toggle()
-            UserDefaults.standard.set(self.applySolidOnTapAway, forKey: "SolidCraft.workspace.applySolidOnTapAway")
+            NativeEnvironment.current.preferences?.set(self.applySolidOnTapAway, forKey: "SolidCraft.workspace.applySolidOnTapAway")
             self.rebuildMenus()
         }
         let faceExtrude = UIAction(title: WorkspaceStyle.text("extrude_on_face_selection"), subtitle: WorkspaceStyle.text("extrude_on_face_selection_help"), state: extrudeOnFaceSelection ? .on : .off) { [weak self] _ in
             guard let self else { return }
             self.extrudeOnFaceSelection.toggle()
-            UserDefaults.standard.set(self.extrudeOnFaceSelection, forKey: "SolidCraft.workspace.extrudeOnFaceSelection")
+            NativeEnvironment.current.preferences?.set(self.extrudeOnFaceSelection, forKey: "SolidCraft.workspace.extrudeOnFaceSelection")
             self.rebuildMenus()
         }
         let edgeTools = UIAction(title: WorkspaceStyle.text("edge_tools_on_selection"), subtitle: WorkspaceStyle.text("edge_tools_on_selection_help"), state: edgeToolsOnSelection ? .on : .off) { [weak self] _ in
             guard let self else { return }
             self.edgeToolsOnSelection.toggle()
-            UserDefaults.standard.set(self.edgeToolsOnSelection, forKey: EdgeToolSelection.key)
+            NativeEnvironment.current.preferences?.set(self.edgeToolsOnSelection, forKey: EdgeToolSelection.key)
             if !self.edgeToolsOnSelection, self.edgeSelectorContext != nil {
                 self.edgeSelectorContext = nil; self.inspectorOpen = false
                 self.rebuildInspector(); self.relayoutPanels()
@@ -4346,20 +4346,20 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         let edgeLength = UIAction(title: WorkspaceStyle.text("edge_length_readout"), state: edgeLengthReadout ? .on : .off) { [weak self] _ in
             guard let self else { return }
             self.edgeLengthReadout.toggle()
-            UserDefaults.standard.set(self.edgeLengthReadout, forKey: EdgeLengthReadout.key)
+            NativeEnvironment.current.preferences?.set(self.edgeLengthReadout, forKey: EdgeLengthReadout.key)
             self.updateStatus(); self.view.setNeedsLayout(); self.rebuildMenus()
         }
         let edgeDiameter = UIAction(title: WorkspaceStyle.text("edge_diameter_readout"), subtitle: WorkspaceStyle.text("edge_diameter_readout_help"),
             state: edgeDiameterReadout ? .on : .off) { [weak self] _ in
             guard let self else { return }
             self.edgeDiameterReadout.toggle()
-            UserDefaults.standard.set(self.edgeDiameterReadout, forKey: EdgeLengthReadout.diameterKey)
+            NativeEnvironment.current.preferences?.set(self.edgeDiameterReadout, forKey: EdgeLengthReadout.diameterKey)
             self.updateStatus(); self.view.setNeedsLayout(); self.rebuildMenus()
         }
         let sketchExtrude = UIAction(title: WorkspaceStyle.text("extrude_on_sketch_selection"), subtitle: WorkspaceStyle.text("extrude_on_sketch_selection_help"), state: extrudeOnSketchSelection ? .on : .off) { [weak self] _ in
             guard let self else { return }
             self.extrudeOnSketchSelection.toggle()
-            UserDefaults.standard.set(self.extrudeOnSketchSelection, forKey: "SolidCraft.workspace.extrudeOnSketchSelection")
+            NativeEnvironment.current.preferences?.set(self.extrudeOnSketchSelection, forKey: "SolidCraft.workspace.extrudeOnSketchSelection")
             self.rebuildMenus()
         }
         let automaticCut = UIAction(title: NativeText.value("ui.ipados.extrude.automatic_subtract"), attributes: modellingEditing ? .disabled : [], state: automaticSubtract ? .on : .off) { [weak self] _ in
@@ -4369,7 +4369,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             self.session.command("view.automatic_subtract", params: ["enabled": enabled]) { [weak self] result in
                 guard let self, case .success = result else { return }
                 self.automaticSubtract = enabled
-                UserDefaults.standard.set(enabled, forKey: "SolidCraft.workspace.automaticSubtract")
+                NativeEnvironment.current.preferences?.set(enabled, forKey: "SolidCraft.workspace.automaticSubtract")
                 self.rebuildMenus()
             }
         }
@@ -4381,7 +4381,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             self.session.command("view.extrusion_drag_outline", params: ["enabled": enabled]) { [weak self] result in
                 guard let self, case .success = result else { return }
                 self.extrusionDragOutline = enabled
-                UserDefaults.standard.set(enabled, forKey: "SolidCraft.workspace.extrusionDragOutline")
+                NativeEnvironment.current.preferences?.set(enabled, forKey: "SolidCraft.workspace.extrusionDragOutline")
                 self.rebuildMenus()
             }
         }
@@ -4390,7 +4390,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             state: automaticExtrudeDepth ? .on : .off) { [weak self] _ in
             guard let self, !self.modellingEditing else { return }
             self.automaticExtrudeDepth.toggle()
-            UserDefaults.standard.set(self.automaticExtrudeDepth, forKey: ModellingFormPresentation.automaticExtrudeDepthKey)
+            NativeEnvironment.current.preferences?.set(self.automaticExtrudeDepth, forKey: ModellingFormPresentation.automaticExtrudeDepthKey)
             self.rebuildMenus()
         }
         // Settings contains ongoing user choices. View controls live in View;
@@ -4403,39 +4403,39 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             .modelling: [dragResolution, automaticCut, cutterOutline, automaticDepth, acceptOnTap, faceExtrude, sketchExtrude, edgeTools],
             .sketching: [], .projects: []
         ]
-        let popupFirst = NumericEntryPreference.popupFirst(UserDefaults.standard.object(forKey: NumericEntryPreference.key) as? Bool)
+        let popupFirst = NumericEntryPreference.popupFirst(NativeEnvironment.current.preferences?.object(forKey: NumericEntryPreference.key) as? Bool)
         preferences[.workspace, default: []].append(UIAction(title: NumericText.text("popup_first"), subtitle: NumericText.text("popup_first_help"),
                                     state: popupFirst ? .on : .off) { [weak self] _ in
-            UserDefaults.standard.set(!popupFirst, forKey: NumericEntryPreference.key)
+            NativeEnvironment.current.preferences?.set(!popupFirst, forKey: NumericEntryPreference.key)
             self?.rebuildMenus()
         })
-        let restoreLastProject = UserDefaults.standard.object(forKey: "SolidCraft.projects.restoreLast") as? Bool ?? true
+        let restoreLastProject = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.projects.restoreLast") as? Bool ?? true
         let showProjectsOnLaunch = ProjectLibrary.showsBrowserOnLaunch()
         preferences[.projects, default: []].append(UIAction(title: ProjectText.text("show_on_launch"), state: showProjectsOnLaunch ? .on : .off) { [weak self] _ in
-            UserDefaults.standard.set(!showProjectsOnLaunch, forKey: ProjectLibrary.showBrowserOnLaunchKey)
+            NativeEnvironment.current.preferences?.set(!showProjectsOnLaunch, forKey: ProjectLibrary.showBrowserOnLaunchKey)
             self?.rebuildMenus()
         })
         preferences[.projects, default: []].append(UIAction(title: ProjectText.text("restore_last"), state: restoreLastProject ? .on : .off) { [weak self] _ in
-            UserDefaults.standard.set(!restoreLastProject, forKey: "SolidCraft.projects.restoreLast")
+            NativeEnvironment.current.preferences?.set(!restoreLastProject, forKey: "SolidCraft.projects.restoreLast")
             self?.rebuildMenus()
         })
         preferences[.sketching, default: []].append(UIAction(title: SketchText.text("reveal_hidden_planes"), subtitle: SketchText.text("reveal_hidden_planes_help"),
                                     state: revealSketchPlanes ? .on : .off) { [weak self] _ in
             guard let self else { return }
             self.revealSketchPlanes.toggle()
-            UserDefaults.standard.set(self.revealSketchPlanes, forKey: "SolidCraft.workspace.revealSketchPlanes")
+            NativeEnvironment.current.preferences?.set(self.revealSketchPlanes, forKey: "SolidCraft.workspace.revealSketchPlanes")
             if self.planeChoosing { self.cancelSketchPlane() }
             self.rebuildMenus()
         })
         preferences[.workspace, default: []].append(UIAction(title: WorkspaceStyle.text("pin_browser"), state: pinnedBrowser ? .on : .off) { [weak self] _ in
             guard let self else { return }; self.canvas.cancelInput(); self.pinnedBrowser.toggle()
-            UserDefaults.standard.set(self.pinnedBrowser, forKey: "SolidCraft.workspace.pinnedBrowser")
+            NativeEnvironment.current.preferences?.set(self.pinnedBrowser, forKey: "SolidCraft.workspace.pinnedBrowser")
             self.view.setNeedsLayout(); self.rebuildMenus()
         })
         preferences[.workspace, default: []].append(UIAction(title: BrowserText.text("show_features"), subtitle: BrowserText.text("show_features_help"),
                                     state: featuresInBrowser ? .on : .off) { [weak self] _ in
             guard let self else { return }; self.featuresInBrowser.toggle()
-            UserDefaults.standard.set(self.featuresInBrowser, forKey: BrowserFeatureVisibility.key)
+            NativeEnvironment.current.preferences?.set(self.featuresInBrowser, forKey: BrowserFeatureVisibility.key)
             self.updateRows(); self.rebuildMenus()
         })
         do {
@@ -4453,7 +4453,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                 self.session.command("tool.free_dimensions", params: ["enabled": enabled]) { [weak self] result in
                     guard let self, case .success = result else { return }
                     self.freeDimensions = enabled
-                    UserDefaults.standard.set(enabled, forKey: "SolidCraft.workspace.freeDimensions")
+                    NativeEnvironment.current.preferences?.set(enabled, forKey: "SolidCraft.workspace.freeDimensions")
                     self.rebuildMenus()
                 }
             }, at: 2)
@@ -4465,7 +4465,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                 self.session.command("tool.repeat_rectangles", params: ["enabled": enabled]) { [weak self] result in
                     guard let self, case .success = result else { return }
                     self.repeatRectangles = enabled
-                    UserDefaults.standard.set(enabled, forKey: "SolidCraft.workspace.repeatRectangles")
+                    NativeEnvironment.current.preferences?.set(enabled, forKey: "SolidCraft.workspace.repeatRectangles")
                     self.rebuildMenus()
                 }
             }, at: 3)
@@ -5214,13 +5214,13 @@ private extension FoundationController {
         let expected = generation
         let checksProjects = ProcessInfo.processInfo.arguments.contains("--projects-check")
         let savedAppearance = appearance
-        let defaults = UserDefaults.standard
-        let savedLaunchPreference = defaults.object(forKey: ProjectLibrary.showBrowserOnLaunchKey)
-        let savedProjectSelection = defaults.string(forKey: "SolidCraft.projects.selected")
-        let savedIconPreferences = defaults.object(forKey: ProjectIconPreferences.key)
+        let defaults = NativeEnvironment.current.preferences
+        let savedLaunchPreference = defaults?.object(forKey: ProjectLibrary.showBrowserOnLaunchKey)
+        let savedProjectSelection = defaults?.string(forKey: "SolidCraft.projects.selected")
+        let savedIconPreferences = defaults?.object(forKey: ProjectIconPreferences.key)
         if checksProjects {
-            defaults.set(true, forKey: ProjectLibrary.showBrowserOnLaunchKey)
-            defaults.removeObject(forKey: ProjectIconPreferences.key)
+            defaults?.set(true, forKey: ProjectLibrary.showBrowserOnLaunchKey)
+            defaults?.removeObject(forKey: ProjectIconPreferences.key)
         }
         var finished = false
         var fixture: URL?
@@ -5232,21 +5232,21 @@ private extension FoundationController {
             if let problem { issues.append(problem) }
             if checksProjects {
                 appearance = savedAppearance; applyAppearance()
-                if let savedLaunchPreference { defaults.set(savedLaunchPreference, forKey: ProjectLibrary.showBrowserOnLaunchKey) }
-                else { defaults.removeObject(forKey: ProjectLibrary.showBrowserOnLaunchKey) }
-                if let savedIconPreferences { defaults.set(savedIconPreferences, forKey: ProjectIconPreferences.key) }
-                else { defaults.removeObject(forKey: ProjectIconPreferences.key) }
-                if defaults.string(forKey: "SolidCraft.projects.selected") != savedProjectSelection { issues.append("Diagnostic changed saved project selection") }
+                if let savedLaunchPreference { defaults?.set(savedLaunchPreference, forKey: ProjectLibrary.showBrowserOnLaunchKey) }
+                else { defaults?.removeObject(forKey: ProjectLibrary.showBrowserOnLaunchKey) }
+                if let savedIconPreferences { defaults?.set(savedIconPreferences, forKey: ProjectIconPreferences.key) }
+                else { defaults?.removeObject(forKey: ProjectIconPreferences.key) }
+                if defaults?.string(forKey: "SolidCraft.projects.selected") != savedProjectSelection { issues.append("Diagnostic changed saved project selection") }
             }
             if let fixture { session.developmentClearExportFixture(fixture) }
             do {
-                guard let documents else { return }
+                guard let documents else { throw ProjectLibrary.failure("missing_documents") }
                 let data = try JSONSerialization.data(withJSONObject: ["passed": issues.isEmpty, "issues": issues,
                     "captures": captures, "completed_at": Date().timeIntervalSince1970,
                     "candidate": Bundle.main.object(forInfoDictionaryKey: "SolidCraftCandidate") as? String ?? "unstamped",
                     "synthetic_activity_completions": true, "external_transfer": false], options: [.prettyPrinted, .sortedKeys])
                 try data.write(to: documents.appendingPathComponent("step-share-check.json"), options: .atomic)
-            } catch { print("STEP share report failed: \(error)") }
+            } catch { print("STEP share check FAIL: could not write report: \(error)"); return }
             print("STEP share check \(issues.isEmpty ? "PASS" : "FAIL"): \(issues)")
         }
         func wait(_ ready: @escaping () -> Bool, remaining: Int = 200, then next: @escaping () -> Void) {
@@ -7665,7 +7665,7 @@ private extension FoundationController {
         let expected = generation
         let savedCustomization = customizeToolbars
         let savedExtrude = extrudeOnFaceSelection
-        let savedTools = UserDefaults.standard.data(forKey: "SolidCraft.workspace.quickAccess.tools")
+        let savedTools = NativeEnvironment.current.preferences?.data(forKey: "SolidCraft.workspace.quickAccess.tools")
         let variants = [false, true]
         var issues: [String] = []
         var stages: [[String: Any]] = []
@@ -7675,7 +7675,7 @@ private extension FoundationController {
             guard !finished else { return }; finished = true
             session.endDevelopmentSelectionTapsCheck()
             customizeToolbars = savedCustomization; extrudeOnFaceSelection = savedExtrude
-            UserDefaults.standard.set(savedTools, forKey: "SolidCraft.workspace.quickAccess.tools")
+            NativeEnvironment.current.preferences?.set(savedTools, forKey: "SolidCraft.workspace.quickAccess.tools")
             do {
                 let report: [String: Any] = [
                     "passed": issues.isEmpty, "issues": issues, "stages": stages,
@@ -7878,9 +7878,9 @@ private extension FoundationController {
     private func checkViewControlsOnDevice() {
         let expected = generation
         let savedOrigin = originVisibility, savedGrid = gridVisible, savedIntegratedAxes = integratedGridAxes
-        let defaults = UserDefaults.standard
-        let savedOriginDefault = defaults.object(forKey: "SolidCraft.workspace.originVisibility")
-        let savedGridDefault = defaults.object(forKey: "SolidCraft.workspace.gridVisible")
+        let defaults = NativeEnvironment.current.preferences
+        let savedOriginDefault = defaults?.object(forKey: "SolidCraft.workspace.originVisibility")
+        let savedGridDefault = defaults?.object(forKey: "SolidCraft.workspace.gridVisible")
         var original: WorkspaceState?
         var issues: [String] = []
         func check(_ value: Bool, _ message: String) { if !value { issues.append(message) } }
@@ -7902,8 +7902,8 @@ private extension FoundationController {
         }
         func finish() {
             originVisibility = savedOrigin; gridVisible = savedGrid
-            defaults.set(savedOriginDefault, forKey: "SolidCraft.workspace.originVisibility")
-            defaults.set(savedGridDefault, forKey: "SolidCraft.workspace.gridVisible")
+            defaults?.set(savedOriginDefault, forKey: "SolidCraft.workspace.originVisibility")
+            defaults?.set(savedGridDefault, forKey: "SolidCraft.workspace.gridVisible")
             session.command("view.origin", params: ["visible": NSNull()])
             for (item, visible) in savedOrigin { session.command("view.origin", params: ["item": item, "visible": visible]) }
             session.command("view.grid", params: ["visible": savedGrid, "integrated_axes": savedIntegratedAxes])
@@ -8025,7 +8025,7 @@ private extension FoundationController {
         let savedStyle = overrideUserInterfaceStyle, savedLegacy = legacyOriginPlanes
         let savedOrigin = originVisibility
         let keys = ["SolidCraft.workspace.legacyOriginPlanes", "SolidCraft.workspace.originVisibility"]
-        let defaults = UserDefaults.standard, savedDefaults = keys.map { UserDefaults.standard.object(forKey: $0) }
+        let defaults = NativeEnvironment.current.preferences, savedDefaults = keys.map { NativeEnvironment.current.preferences?.object(forKey: $0) }
         let candidate = Bundle.main.object(forInfoDictionaryKey: "SolidCraftCandidate") as? String ?? "unstamped"
         guard let directory = try? FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true) else { return }
         var stages: [[String: Any]] = [], issues: [String] = [], finished = false
@@ -8051,7 +8051,7 @@ private extension FoundationController {
             gridAxesCheckAfterFrame = nil; session.endDevelopmentSelectionTapsCheck()
             viewControlsPopover?.dismiss(animated: false); viewControlsPopover = nil
             overrideUserInterfaceStyle = savedStyle; legacyOriginPlanes = savedLegacy; originVisibility = savedOrigin
-            for (key, value) in zip(keys, savedDefaults) { defaults.set(value, forKey: key) }
+            for (key, value) in zip(keys, savedDefaults) { defaults?.set(value, forKey: key) }
             session.command("view.origin_style", params: ["legacy": savedLegacy])
             session.command("view.touch_twist", params: ["enabled": twoFingerTwist])
             session.command("view.origin", params: ["visible": NSNull()])
@@ -8145,11 +8145,11 @@ private extension FoundationController {
             self.overrideUserInterfaceStyle = .light
             control("legacy-planes")?.sendActions(for: .valueChanged)
             wait({ !self.viewControlPending && self.legacyOriginPlanes }) {
-                require(defaults.bool(forKey: keys[0]), "Legacy plane preference did not persist")
+                require((defaults?.bool(forKey: keys[0]) ?? false), "Legacy plane preference did not persist")
                 frame("planes-legacy-light") {
                     control("legacy-planes")?.sendActions(for: .valueChanged)
                     wait({ !self.viewControlPending && !self.legacyOriginPlanes }) {
-                        require(!defaults.bool(forKey: keys[0]), "Neutral plane preference did not persist")
+                        require(!(defaults?.bool(forKey: keys[0]) ?? false), "Neutral plane preference did not persist")
                         self.viewControlsPopover?.dismiss(animated: false); self.viewControlsPopover = nil
                         self.overrideUserInterfaceStyle = .dark
                         frame("planes-neutral-dark") { twists(0) }
@@ -8208,9 +8208,9 @@ private extension FoundationController {
         let savedOrigin = originVisibility, savedGrid = gridVisible, savedAxes = integratedGridAxes, savedVertical = verticalGrid
         let savedAxisLabels = axisLabelsVisible
         let savedVisualPlanes = visualPlaneSelection, savedRevealPlanes = revealSketchPlanes
-        let defaults = UserDefaults.standard
+        let defaults = NativeEnvironment.current.preferences
         let keys = ["SolidCraft.workspace.originVisibility", "SolidCraft.workspace.gridVisible", "SolidCraft.workspace.integratedGridAxes", "SolidCraft.workspace.axisLabels", "SolidCraft.workspace.verticalGrid"]
-        let savedDefaults = keys.map { defaults.object(forKey: $0) }
+        let savedDefaults = keys.map { defaults?.object(forKey: $0) }
         let started = Date().timeIntervalSince1970
         let runID = UUID().uuidString
         let candidate = Bundle.main.object(forInfoDictionaryKey: "SolidCraftCandidate") as? String ?? "unstamped"
@@ -8250,7 +8250,7 @@ private extension FoundationController {
             visualPlaneSelection = savedVisualPlanes; revealSketchPlanes = savedRevealPlanes
             originVisibility = savedOrigin; gridVisible = savedGrid; integratedGridAxes = savedAxes; verticalGrid = savedVertical
             axisLabelsVisible = savedAxisLabels; showReferenceLabels(latestReferenceLabels)
-            for (key, value) in zip(keys, savedDefaults) { defaults.set(value, forKey: key) }
+            for (key, value) in zip(keys, savedDefaults) { defaults?.set(value, forKey: key) }
             session.command("view.origin", params: ["visible": NSNull()])
             for (item, visible) in savedOrigin { session.command("view.origin", params: ["item": item, "visible": visible]) }
             session.command("view.grid", params: ["visible": savedGrid, "vertical": savedVertical, "integrated_axes": savedAxes])
@@ -8301,10 +8301,10 @@ private extension FoundationController {
             ("grid-hidden", { control("grid")?.sendActions(for: .valueChanged) }, { self.viewPresentation?.grid.visible == false && axes([]) }, {}),
             ("grid-restored", { control("grid")?.sendActions(for: .valueChanged) }, { self.viewPresentation?.grid.visible == true && axes(["X", "Y"]) }, {}),
             ("legacy", { control("integrated-axes")?.sendActions(for: .valueChanged) }, { self.viewPresentation?.grid.integrated_axes == false && axes([]) }, {
-                check(defaults.object(forKey: "SolidCraft.workspace.integratedGridAxes") as? Bool == false, "legacy preference did not persist")
+                check(defaults?.object(forKey: "SolidCraft.workspace.integratedGridAxes") as? Bool == false, "legacy preference did not persist")
             }),
             ("integrated", { control("integrated-axes")?.sendActions(for: .valueChanged) }, { self.viewPresentation?.grid.integrated_axes == true && axes(["X", "Y"]) }, {
-                check(defaults.object(forKey: "SolidCraft.workspace.integratedGridAxes") as? Bool == true, "integrated preference did not persist")
+                check(defaults?.object(forKey: "SolidCraft.workspace.integratedGridAxes") as? Bool == true, "integrated preference did not persist")
                 self.viewControlPending = true; self.rebuildViewMenu()
                 check(control("integrated-axes")?.isEnabled == false, "busy grid-axis switch remained enabled")
                 self.toggleIntegratedGridAxes()
@@ -8313,11 +8313,11 @@ private extension FoundationController {
             }),
             ("front", { control("front")?.sendActions(for: .primaryActionTriggered) }, { self.viewPresentation?.camera.standardView == "front" && axes(["X", "Y"]) }, {}),
             ("vertical-enabled", { control("vertical-grid")?.sendActions(for: .valueChanged) }, { self.viewPresentation?.grid.vertical == true && axes(["X", "Y", "Z"]) }, {
-                check(defaults.bool(forKey: "SolidCraft.workspace.verticalGrid"), "vertical grid preference did not persist")
+                check((defaults?.bool(forKey: "SolidCraft.workspace.verticalGrid") ?? false), "vertical grid preference did not persist")
             }),
             ("right-vertical", { control("right")?.sendActions(for: .primaryActionTriggered) }, { self.viewPresentation?.camera.standardView == "right" && axes(["X", "Y", "Z"]) }, {}),
             ("vertical-disabled", { control("vertical-grid")?.sendActions(for: .valueChanged) }, { self.viewPresentation?.grid.vertical == false && axes(["X", "Y"]) }, {
-                check(!defaults.bool(forKey: "SolidCraft.workspace.verticalGrid"), "disabled vertical grid preference did not persist")
+                check(!(defaults?.bool(forKey: "SolidCraft.workspace.verticalGrid") ?? false), "disabled vertical grid preference did not persist")
             }),
             ("isometric", { control("isometric")?.sendActions(for: .primaryActionTriggered) }, { self.viewPresentation?.camera.standardView == "isometric" && axes(["X", "Y"]) }, {}),
             ("isometric-z", {
@@ -8328,11 +8328,11 @@ private extension FoundationController {
             }),
             ("axis-labels-shown", { control("axis-labels")?.sendActions(for: .valueChanged) }, { self.axisLabelsVisible }, {
                 check(self.referenceLabels["Z"] != nil, "axis labels preference did not restore the visible Z label")
-                check(defaults.bool(forKey: "SolidCraft.workspace.axisLabels"), "axis labels preference did not persist")
+                check((defaults?.bool(forKey: "SolidCraft.workspace.axisLabels") ?? false), "axis labels preference did not persist")
             }),
             ("axis-labels-hidden", { control("axis-labels")?.sendActions(for: .valueChanged) }, { !self.axisLabelsVisible }, {
                 check(Self.originAxes.allSatisfy { self.referenceLabels[$0] == nil }, "axis labels preference left visible labels")
-                check(!defaults.bool(forKey: "SolidCraft.workspace.axisLabels"), "hidden axis labels preference did not persist")
+                check(!(defaults?.bool(forKey: "SolidCraft.workspace.axisLabels") ?? false), "hidden axis labels preference did not persist")
             }),
             ("grid-hidden-explicit", {
                 control("back")?.sendActions(for: .primaryActionTriggered)
@@ -8732,9 +8732,9 @@ private extension FoundationController {
             capture("helpers")
             for stage in ["appearance-toggled", "appearance-restored"] {
                 self.distinguishDimensions.toggle()
-                UserDefaults.standard.set(self.distinguishDimensions, forKey: "SolidCraft.workspace.distinguishDimensions")
+                NativeEnvironment.current.preferences?.set(self.distinguishDimensions, forKey: "SolidCraft.workspace.distinguishDimensions")
                 self.showSketchAnnotations(Array(self.sketchAnnotations.values))
-                if UserDefaults.standard.bool(forKey: "SolidCraft.workspace.distinguishDimensions") != self.distinguishDimensions {
+                if (NativeEnvironment.current.preferences?.bool(forKey: "SolidCraft.workspace.distinguishDimensions") ?? false) != self.distinguishDimensions {
                     appearanceFailures.append("dimension appearance preference did not persist")
                 }
                 capture(stage)
@@ -9534,9 +9534,9 @@ private extension FoundationController {
         let deadline = ProcessInfo.processInfo.systemUptime + 60
         let started = Date().timeIntervalSince1970
         let savedImmediateEditing = editSketchOnHistorySelection
-        let savedPreference = UserDefaults.standard.object(forKey: SketchHeaderAction.immediateEditingKey)
+        let savedPreference = NativeEnvironment.current.preferences?.object(forKey: SketchHeaderAction.immediateEditingKey)
         let savedHighlight = highlightHistorySelection
-        let savedHighlightPreference = UserDefaults.standard.object(forKey: HistoryFeatureEmphasis.preferenceKey)
+        let savedHighlightPreference = NativeEnvironment.current.preferences?.object(forKey: HistoryFeatureEmphasis.preferenceKey)
         editSketchOnHistorySelection = false
         highlightHistorySelection = true
         var finished = false
@@ -9544,9 +9544,9 @@ private extension FoundationController {
         func report(_ error: String? = nil) {
             finished = true; historyDeleteConfirmation = nil; historyMenuSuppress = nil
             editSketchOnHistorySelection = savedImmediateEditing
-            UserDefaults.standard.set(savedPreference, forKey: SketchHeaderAction.immediateEditingKey)
+            NativeEnvironment.current.preferences?.set(savedPreference, forKey: SketchHeaderAction.immediateEditingKey)
             highlightHistorySelection = savedHighlight
-            UserDefaults.standard.set(savedHighlightPreference, forKey: HistoryFeatureEmphasis.preferenceKey)
+            NativeEnvironment.current.preferences?.set(savedHighlightPreference, forKey: HistoryFeatureEmphasis.preferenceKey)
             updateAvailability()
             rebuildMenus()
             do {
@@ -9613,10 +9613,10 @@ private extension FoundationController {
                             wait("deselect sketch", until: { self.state?.selection.isEmpty == true && self.pending.isEmpty }) {
                                 guard self.finishSketchButton.isHidden else { fail("deselection retained Edit sketch"); return }
                                 self.editSketchOnHistorySelection = true
-                                UserDefaults.standard.set(true, forKey: SketchHeaderAction.immediateEditingKey)
+                                NativeEnvironment.current.preferences?.set(true, forKey: SketchHeaderAction.immediateEditingKey)
                                 self.rebuildMenus()
                                 guard self.editSketchOnHistorySelection,
-                                      UserDefaults.standard.bool(forKey: SketchHeaderAction.immediateEditingKey) else { fail("legacy preference did not persist"); return }
+                                      (NativeEnvironment.current.preferences?.bool(forKey: SketchHeaderAction.immediateEditingKey) ?? false) else { fail("legacy preference did not persist"); return }
                                 item(sketch)?.sendActions(for: .primaryActionTriggered)
                                 wait("legacy immediate sketch edit", until: { self.state?.sketch?.id == sketch && self.pending.isEmpty }) {
                                     self.finishSketchButton.sendActions(for: .touchUpInside)
@@ -9760,13 +9760,13 @@ private extension FoundationController {
                       control.configuration?.background.backgroundColor == WorkspaceStyle.accent.withAlphaComponent(0.10) else { fail("selection opened an editor, moved history or lost its subtle fill"); return }
                 capture("selected-body")
                 self.highlightHistorySelection.toggle()
-                UserDefaults.standard.set(self.highlightHistorySelection, forKey: HistoryFeatureEmphasis.preferenceKey)
+                NativeEnvironment.current.preferences?.set(self.highlightHistorySelection, forKey: HistoryFeatureEmphasis.preferenceKey)
                 self.updateAvailability(); self.rebuildMenus()
                 guard !self.highlightHistorySelection, !control.isSelected,
-                      !UserDefaults.standard.bool(forKey: HistoryFeatureEmphasis.preferenceKey) else { fail("legacy history highlighting preference"); return }
+                      !(NativeEnvironment.current.preferences?.bool(forKey: HistoryFeatureEmphasis.preferenceKey) ?? false) else { fail("legacy history highlighting preference"); return }
                 capture("legacy-body-selection")
                 self.highlightHistorySelection.toggle()
-                UserDefaults.standard.set(self.highlightHistorySelection, forKey: HistoryFeatureEmphasis.preferenceKey)
+                NativeEnvironment.current.preferences?.set(self.highlightHistorySelection, forKey: HistoryFeatureEmphasis.preferenceKey)
                 self.updateAvailability(); self.rebuildMenus()
                 guard self.highlightHistorySelection, control.isSelected else { fail("reenabling history highlighting"); return }
                 self.run("select.clear")
@@ -9781,8 +9781,8 @@ private extension FoundationController {
         let savedAppearance = appearance, savedCompact = compactInspector
         let savedToolControls = compactToolControls
         let savedTuckOptions = tuckExtrudeOptions
-        let savedPopupPreference = UserDefaults.standard.object(forKey: NumericEntryPreference.key)
-        UserDefaults.standard.set(true, forKey: NumericEntryPreference.key)
+        let savedPopupPreference = NativeEnvironment.current.preferences?.object(forKey: NumericEntryPreference.key)
+        NativeEnvironment.current.preferences?.set(true, forKey: NumericEntryPreference.key)
         compactInspector = true
         var issues: [String] = []
         var finished = false
@@ -9795,7 +9795,7 @@ private extension FoundationController {
             guard !finished else { return }; finished = true
             compactToolControls = savedToolControls
             tuckExtrudeOptions = savedTuckOptions
-            UserDefaults.standard.set(savedPopupPreference, forKey: NumericEntryPreference.key)
+            NativeEnvironment.current.preferences?.set(savedPopupPreference, forKey: NumericEntryPreference.key)
             appearance = savedAppearance; compactInspector = savedCompact; applyAppearance()
             do {
                 let directory = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -9950,10 +9950,10 @@ private extension FoundationController {
                             popup.editor.actionFooter.cancel.sendActions(for: .touchUpInside)
                             wait("transform value cancelled", { self.presentedViewController == nil }) {
                                 check(input.text == original && self.state?.geometry_revision == revision, "cancelling a value changed its transform")
-                                UserDefaults.standard.set(false, forKey: NumericEntryPreference.key)
+                                NativeEnvironment.current.preferences?.set(false, forKey: NumericEntryPreference.key)
                                 check(input.becomeFirstResponder() && input.inputView == nil, "legacy native keyboard preference did not focus the inline field")
                                 input.resignFirstResponder()
-                                UserDefaults.standard.set(true, forKey: NumericEntryPreference.key)
+                                NativeEnvironment.current.preferences?.set(true, forKey: NumericEntryPreference.key)
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { acceptValue() }
                             }
                         }
@@ -10176,10 +10176,10 @@ private extension FoundationController {
             }
             return
         }
-        let savedLabels = UserDefaults.standard.object(forKey: ToolLabels.key)
+        let savedLabels = NativeEnvironment.current.preferences?.object(forKey: ToolLabels.key)
         let originalLabels = showToolLabels
         let originalAppearance = appearance
-        let savedAppearance = UserDefaults.standard.object(forKey: "SolidCraft.workspace.appearance")
+        let savedAppearance = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.workspace.appearance")
         let document = state?.document_id, revision = state?.geometry_revision
         let undo = state?.can_undo
         var issues: [String] = []
@@ -10193,8 +10193,8 @@ private extension FoundationController {
         func descendants(_ root: UIView) -> [UIView] { [root] + root.subviews.flatMap(descendants) }
         func finish() {
             showToolLabels = originalLabels; appearance = originalAppearance
-            UserDefaults.standard.set(savedLabels, forKey: ToolLabels.key)
-            UserDefaults.standard.set(savedAppearance, forKey: "SolidCraft.workspace.appearance")
+            NativeEnvironment.current.preferences?.set(savedLabels, forKey: ToolLabels.key)
+            NativeEnvironment.current.preferences?.set(savedAppearance, forKey: "SolidCraft.workspace.appearance")
             applyAppearance(); configureChrome(); rebuildMenus(); view.layoutIfNeeded()
             check(state?.document_id == document && state?.geometry_revision == revision && state?.can_undo == undo,
                   "Settings changed the design or its undo history: \(String(describing: document))/\(String(describing: revision))/\(String(describing: undo)) -> \(String(describing: state?.document_id))/\(String(describing: state?.geometry_revision))/\(String(describing: state?.can_undo))")
@@ -10282,7 +10282,7 @@ private extension FoundationController {
 
     func checkToolLabelsOnDevice() {
         guard let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
-        let saved = UserDefaults.standard.object(forKey: ToolLabels.key)
+        let saved = NativeEnvironment.current.preferences?.object(forKey: ToolLabels.key)
         let original = showToolLabels
         var issues: [String] = []
         let controls = [viewButton, browserButton, settingsButton]
@@ -10435,7 +10435,7 @@ private extension FoundationController {
         toggle(); verify(false); capture("hidden")
         toggle(); verify(true); capture("restored")
         showToolLabels = original
-        UserDefaults.standard.set(saved, forKey: ToolLabels.key)
+        NativeEnvironment.current.preferences?.set(saved, forKey: ToolLabels.key)
         configureChrome(); rebuildMenus(); view.layoutIfNeeded()
         do {
             try JSONSerialization.data(withJSONObject: ["passed": issues.isEmpty, "issues": issues,
@@ -10541,7 +10541,7 @@ private extension FoundationController {
                 appearance = restoreDark ? 2 : savedAppearance
                 useBottomSafeArea = savedBottomSafeArea
                 if restoreDark {
-                    UserDefaults.standard.set(2, forKey: "SolidCraft.workspace.appearance")
+                    NativeEnvironment.current.preferences?.set(2, forKey: "SolidCraft.workspace.appearance")
                 }
                 applyAppearance(); configureChrome(); updateSubtitle(); updateAvailability(); rebuildMenus()
                 view.layoutIfNeeded()
@@ -10805,10 +10805,10 @@ private extension FoundationController {
                         guard !apply.isEnabled else { self.assemblyCheckFail("reference refresh reused preview"); return }
                         form.contextRefreshDiscarded()
                         self.assemblyCheckWrite("PASS raw edit/reference refresh invalidate Apply")
-                        let popupPreference = UserDefaults.standard.object(forKey: NumericEntryPreference.key)
-                        UserDefaults.standard.set(false, forKey: NumericEntryPreference.key)
+                        let popupPreference = NativeEnvironment.current.preferences?.object(forKey: NumericEntryPreference.key)
+                        NativeEnvironment.current.preferences?.set(false, forKey: NumericEntryPreference.key)
                         let focused = distance.becomeFirstResponder()
-                        UserDefaults.standard.set(popupPreference, forKey: NumericEntryPreference.key)
+                        NativeEnvironment.current.preferences?.set(popupPreference, forKey: NumericEntryPreference.key)
                         guard focused else { self.assemblyCheckFail("distance did not accept keyboard focus"); return }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                             guard form.textEntryActive, let keyboard = self.keyboardTop else {

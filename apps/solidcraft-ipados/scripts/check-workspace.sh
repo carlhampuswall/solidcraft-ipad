@@ -4,8 +4,9 @@ set -eu
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 check_dir=$(mktemp -d "${TMPDIR:-/tmp}/solidcraft-workspace-check.XXXXXX")
 trap 'rm -rf "$check_dir"' EXIT HUP INT TERM
-xcrun --sdk macosx swiftc \
+xcrun --sdk macosx swiftc -DDEBUG \
   -module-cache-path "$check_dir/module-cache" \
+  "$script_dir/../SolidCraft/NativeEnvironment.swift" \
   "$script_dir/../SolidCraft/NativeText.swift" \
   "$script_dir/../SolidCraft/WorkspaceLayout.swift" \
   "$script_dir/../SolidCraft/QuickAccessLayout.swift" \

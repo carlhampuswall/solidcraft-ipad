@@ -1744,7 +1744,7 @@ final class NumericExpressionEditor: UIStackView, UITextFieldDelegate {
     }
     func textFieldShouldBeginEditing(_ textField: UITextField) -> Bool {
         guard !readOnly, !committing else { return false }
-        if !panelInput, NumericEntryPreference.popupFirst(UserDefaults.standard.object(forKey: NumericEntryPreference.key) as? Bool) {
+        if !panelInput, NumericEntryPreference.popupFirst(NativeEnvironment.current.preferences?.object(forKey: NumericEntryPreference.key) as? Bool) {
             if let onRequestEntry { _ = onRequestEntry() }
             else { presentValueEntry() }
             return false

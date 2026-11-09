@@ -156,7 +156,7 @@ final class QuickAccessBar: NSObject, UIGestureRecognizerDelegate {
          preferenceKey: String, defaults: [String]) {
         self.stack = stack; self.scroll = scroll; self.container = container
         self.preferenceKey = preferenceKey; self.defaults = defaults
-        layout = QuickAccessLayout(defaults: defaults, saved: UserDefaults.standard.data(forKey: preferenceKey))
+        layout = QuickAccessLayout(defaults: defaults, saved: NativeEnvironment.current.preferences?.data(forKey: preferenceKey))
         super.init()
         var target = UIButton.Configuration.plain()
         target.title = QuickAccessText.text("remove")
@@ -328,7 +328,7 @@ final class QuickAccessBar: NSObject, UIGestureRecognizerDelegate {
     }
 
     private func changed() {
-        UserDefaults.standard.set(layout.saved, forKey: preferenceKey)
+        NativeEnvironment.current.preferences?.set(layout.saved, forKey: preferenceKey)
         animate { self.applyOrder(); self.onLayout?(); self.container.layoutIfNeeded() }
         onChange?()
         UIAccessibility.post(notification: .layoutChanged, argument: scroll)
@@ -468,7 +468,7 @@ final class QuickAccessBar: NSObject, UIGestureRecognizerDelegate {
         let removed = !layout.contains(id)
         held = nil; beforeDrag = nil; lifted = nil
         scroll.isScrollEnabled = scrollWasEnabled
-        if !cancelled { UserDefaults.standard.set(layout.saved, forKey: preferenceKey) }
+        if !cancelled { NativeEnvironment.current.preferences?.set(layout.saved, forKey: preferenceKey) }
         animate {
             self.applyOrder(); self.onLayout?(); self.container.layoutIfNeeded()
             self.removal.alpha = 0
@@ -492,11 +492,11 @@ final class QuickAccessBar: NSObject, UIGestureRecognizerDelegate {
 #if DEBUG
     func developmentPreserveLayout(overflowID: String? = nil) -> () -> Void {
         let original = layout
-        let saved = UserDefaults.standard.data(forKey: preferenceKey)
+        let saved = NativeEnvironment.current.preferences?.data(forKey: preferenceKey)
         if let overflowID { remove(overflowID) }
         return { [self] in
             layout = original
-            UserDefaults.standard.set(saved, forKey: preferenceKey)
+            NativeEnvironment.current.preferences?.set(saved, forKey: preferenceKey)
             applyOrder(); onLayout?(); onChange?()
         }
     }
@@ -504,7 +504,7 @@ final class QuickAccessBar: NSObject, UIGestureRecognizerDelegate {
     /// Synthetic production-path checks; gesture delivery still needs fingers.
     func developmentCheck(capture: @escaping (String) -> Void, completion: @escaping ([String]) -> Void) {
         let original = layout
-        let saved = UserDefaults.standard.data(forKey: preferenceKey)
+        let saved = NativeEnvironment.current.preferences?.data(forKey: preferenceKey)
         var issues: [String] = []
         guard customizationEnabled, visible.count >= 2,
               let first = visible.first, let button = buttons[first], let neighbor = buttons[visible[1]] else {
@@ -620,7 +620,7 @@ final class QuickAccessBar: NSObject, UIGestureRecognizerDelegate {
                                     check(self.layout == beforeCancel && self.lifted == nil && button.alpha == 1, "Cancellation lost placement or cleanup")
                                     checkAdditions {
                                         self.layout = original
-                                        UserDefaults.standard.set(saved, forKey: self.preferenceKey)
+                                        NativeEnvironment.current.preferences?.set(saved, forKey: self.preferenceKey)
                                         self.applyOrder(); self.onLayout?(); self.onChange?()
                                         pause {
                                             checkGeometry("restored"); capture("restored")

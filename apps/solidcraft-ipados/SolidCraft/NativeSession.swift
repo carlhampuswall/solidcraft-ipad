@@ -264,8 +264,7 @@ final class NativeSession {
             let result = Result { () throws -> (String, ProjectRecord?, ProjectLibraryContents?) in
                 // Diagnostic drivers retain their disposable fixture and never
                 // read, replace or autosave a person's library project.
-                let diagnostic = ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("--") && $0.contains("-check") }
-                if diagnostic {
+                if NativeEnvironment.current.diagnosticDirectory != nil {
                     let data = try state.request(Data("{\"kind\":\"fixture\"}".utf8), lane: .engine)
                     return (String(decoding: data, as: UTF8.self), nil, nil)
                 }
@@ -274,8 +273,8 @@ final class NativeSession {
                 // Reuse the startup scan, even when restoring a large design.
                 let contents = try? ProjectLibraryContents(projects: projects, organisation: library.organisation())
                 initialContents = contents
-                let selected = UserDefaults.standard.string(forKey: Self.selectedProjectKey)
-                let restore = UserDefaults.standard.object(forKey: "SolidCraft.projects.restoreLast") as? Bool ?? true
+                let selected = NativeEnvironment.current.preferences?.string(forKey: Self.selectedProjectKey)
+                let restore = NativeEnvironment.current.preferences?.object(forKey: "SolidCraft.projects.restoreLast") as? Bool ?? true
                 if restore, let project = projects.first(where: { $0.id.uuidString == selected }) ?? projects.first {
                     let data = try Self.replaceProject(state, source: project.file, project: project)
                     return (String(decoding: data, as: UTF8.self), project, contents)
@@ -458,9 +457,9 @@ final class NativeSession {
         autosaveFailure = nil
         referenceWarning = nil
         #if DEBUG
-        if projectLibraryOverride == nil { UserDefaults.standard.set(project.id.uuidString, forKey: Self.selectedProjectKey) }
+        if projectLibraryOverride == nil { NativeEnvironment.current.preferences?.set(project.id.uuidString, forKey: Self.selectedProjectKey) }
         #else
-        UserDefaults.standard.set(project.id.uuidString, forKey: Self.selectedProjectKey)
+        NativeEnvironment.current.preferences?.set(project.id.uuidString, forKey: Self.selectedProjectKey)
         #endif
         onProjectChange?(project)
         monitorProjectReferences()
@@ -1508,19 +1507,32 @@ final class NativeSession {
     /// numeric APIs. It never claims physical touch, Pencil or UI tap coverage.
     func developmentSketchCheck(completion: @escaping (WorkspaceState) -> Void) {
         sketchCheckCompletion = completion
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+            self?.failDevelopmentSketch(BridgeError(code: "sketch_check", message: "Timed out waiting for sketch verification"))
+        }
         developmentSketchStep(0)
     }
 
+    // Called on main, including when an expected presented frame never arrives.
+    private func failDevelopmentSketch(_ error: Error) {
+        guard alive, sketchCheckCompletion != nil else { return }
+        sketchCheckCompletion = nil
+        sketchCheckAfterFrame = nil
+        let failure = BridgeState.error(error)
+        onFailure?(failure)
+        NSLog("SolidCraft Step 6 sketch check FAIL: %@", failure.description)
+    }
+
     private func developmentSketchStep(_ index: Int) {
-        guard alive else { return }
+        guard alive, sketchCheckCompletion != nil else { return }
         let advance: () -> Void = { [weak self] in
-            guard let self else { return }
+            guard let self, self.sketchCheckCompletion != nil else { return }
             NSLog("SolidCraft Step 6 synthetic sketch check %d", index)
             self.sketchCheckAfterFrame = { [weak self] in self?.developmentSketchStep(index + 1) }
             self.redraw()
         }
         let done: (Result<Void, BridgeError>) -> Void = { [weak self] result in
-            switch result { case .success: advance(); case .failure(let error): self?.failure(error) }
+            switch result { case .success: advance(); case .failure(let error): self?.failDevelopmentSketch(error) }
         }
         switch index {
         case 0: command("sketch.create", params: ["plane": "XY", "name": "Step 6 rectangle"], completion: done)
@@ -1536,7 +1548,7 @@ final class NativeSession {
                     let numeric = try result.get()
                     guard let token = numeric.token else { throw BridgeError(code: "sketch_check", message: "Numeric editor returned no token") }
                     self.sketchCheckToken = token; advance()
-                } catch { self.failure(error) }
+                } catch { self.failDevelopmentSketch(error) }
             }
         case 7, 10, 16:
             let expression = index == 7 ? "40 mm" : (index == 10 ? "30 mm" : "60 mm")
@@ -1548,35 +1560,37 @@ final class NativeSession {
                     self.sketchCheckToken = nil
                     if index == 7 { self.sketchCheckDimension = numeric.workspace.sketch?.constraints.first(where: { $0.dimension && !$0.driven }) }
                     advance()
-                } catch { self.failure(error) }
+                } catch { self.failDevelopmentSketch(error) }
             }
         case 11: command("sketch.finish", completion: done)
         case 12: command("sketch.edit", params: ["sketch": "Step 6 rectangle"], completion: done)
         case 13: command("tool.cancel", completion: done)
         case 14:
-            guard let dimension = sketchCheckDimension else { failure(BridgeError(code: "sketch_check", message: "Width dimension missing")); return }
+            guard let dimension = sketchCheckDimension else { failDevelopmentSketch(BridgeError(code: "sketch_check", message: "Width dimension missing")); return }
             selectEntity(["type": "sketch_constraint", "id": dimension.id], additive: false, completion: done)
         case 17: command("edit.undo", completion: done)
         case 18: command("edit.redo", completion: done)
         case 19:
-            guard let dimension = sketchCheckDimension else { failure(BridgeError(code: "sketch_check", message: "Width dimension missing")); return }
+            guard let dimension = sketchCheckDimension else { failDevelopmentSketch(BridgeError(code: "sketch_check", message: "Width dimension missing")); return }
             selectEntity(["type": "sketch_constraint", "id": dimension.id], additive: false, completion: done)
         default:
+            let dimensionID = sketchCheckDimension?.id
             engine.async { [weak self, state] in
                 do {
                     let data = try state.request(Data("{\"kind\":\"workspace\"}".utf8), lane: .engine)
                     let workspace = try JSONDecoder().decode(WorkspaceEnvelope.self, from: data).result
                     guard let sketch = workspace.sketch, sketch.status.lowercased() == "solved", sketch.profiles.count == 1,
                           let area = sketch.profiles.first?.area_mm2, abs(area - 1800) < 0.001,
-                          sketch.constraints.contains(where: { $0.id == self?.sketchCheckDimension?.id && $0.expression == "60 mm" }) else {
+                          sketch.constraints.contains(where: { $0.id == dimensionID && $0.expression == "60 mm" }) else {
                         throw BridgeError(code: "sketch_check", message: "Reopened 60 × 30 profile or retained width expression failed")
                     }
                     DispatchQueue.main.async { [weak self] in
-                        guard let self, self.alive else { return }
-                        self.onWorkspace?(workspace); self.sketchCheckCompletion?(workspace); self.sketchCheckCompletion = nil
+                        guard let self, self.alive, let completion = self.sketchCheckCompletion else { return }
+                        self.sketchCheckCompletion = nil
+                        self.onWorkspace?(workspace); completion(workspace)
                         NSLog("SolidCraft Step 6 sketch check PASS (real engine; synthetic Pencil input and numeric editor APIs; hardware unverified)")
                     }
-                } catch { self?.failure(error) }
+                } catch { DispatchQueue.main.async { [weak self] in self?.failDevelopmentSketch(error) } }
             }
         }
     }
@@ -1739,7 +1753,8 @@ final class NativeSession {
         developmentInputStep(steps, index: 0)
     }
     private func developmentInputStep(_ steps: [(String, [String: Any])], index: Int) {
-        guard alive, steps.indices.contains(index) else {
+        guard alive else { return }
+        guard steps.indices.contains(index) else {
             NSLog("SolidCraft Step 4 input check PASS (synthetic input; hardware unverified)")
             return
         }
@@ -1822,7 +1837,8 @@ final class NativeSession {
     }
 
     private func developmentStep(_ steps: [(String, [String: Any])], index: Int) {
-        guard alive, steps.indices.contains(index) else {
+        guard alive else { return }
+        guard steps.indices.contains(index) else {
             NSLog("SolidCraft Step 3 development check complete (synthetic input)")
             return
         }
