@@ -335,7 +335,7 @@ impl Entry {
     /// lock as numeric editing. No speculative geometry enters the live session.
     fn model(&self, request: ModelRequest) -> Result<Value, AdapterError> {
         let ModelRequest { action, token, operation, feature, rollback, apply_on_tap_away, params } = request;
-        let action = action.as_str();
+        let mut action = action.as_str();
         let mut adapter = self.adapter.lock().map_err(|_| error("lock", "engine lock poisoned"))?;
         let mut valid = false;
         // Completion consumes the draft. Retain native solve/drive diagnostics
@@ -385,6 +385,11 @@ impl Entry {
         } else {
             let token = token.ok_or_else(|| error("bad_params", "A modelling edit token is required."))?;
             let edit = self.viewport.lock().map_err(|_| error("lock", "viewport lock poisoned"))?.model_edit(token)?;
+            let viewport_tap = action == "viewport_tap";
+            if viewport_tap {
+                let params = params.as_ref().ok_or_else(|| error("bad_params", "Modelling parameters are required."))?;
+                action = if adapter.empty_extrusion_draft(&edit, params) { "cancel" } else { "commit" };
+            }
             match action {
                 // Tool work has already published or rejected this depth. Reading
                 // it for the native form must never change a captured contact.
@@ -408,8 +413,13 @@ impl Entry {
                     viewport.update_model(updated)?;
                 }
                 "cancel" => {
-                    completed = Some((edit.reply.clone(), edit.feedback.clone()));
-                    self.viewport.lock().map_err(|_| error("lock", "viewport lock poisoned"))?.finish_model(token, None)?;
+                    let mut viewport = self.viewport.lock().map_err(|_| error("lock", "viewport lock poisoned"))?;
+                    if viewport_tap {
+                        viewport.dismiss_model(token)?;
+                    } else {
+                        completed = Some((edit.reply.clone(), edit.feedback.clone()));
+                        viewport.finish_model(token, None)?;
+                    }
                 }
                 "preview" if params.as_ref().is_some_and(|params| edit.waiting_for_selection(params)) => {
                     let selection = self.viewport.lock().map_err(|_| error("lock", "viewport lock poisoned"))?.selection().to_vec();

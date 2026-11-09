@@ -37,7 +37,9 @@ open for replacement picks. Depth, extent and target settings stay intact.
 Apply records one undo step; Cancel restores the original model.
 
 A tap on empty canvas or surrounding workspace controls applies a valid new
-solid operation. The checkmark also applies it. Cancel discards the draft and
+solid operation. If Extrude is waiting for a distance, tapping empty canvas
+dismisses it without adding a feature. The checkmark also applies a valid
+operation. Cancel discards the draft and
 camera gestures keep it open. Disable **Tools > Apply solid tools on tap away**
 to restore the previous dismissal behavior.
 

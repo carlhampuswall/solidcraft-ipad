@@ -60,6 +60,19 @@ pub struct ModelEdit {
     pub feedback: Vec<String>,
 }
 
+fn empty_input(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.trim().is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    }
+}
+
+fn missing_profile(params: &Value) -> bool {
+    ["profile", "sketch", "faces", "face"].iter().all(|key| empty_input(&params[key]))
+}
+
 impl ModelEdit {
     /// An interactive preview waits for unfilled picks. Explicit Apply still
     /// goes through prepare_model and the shared command's full validation.
@@ -70,14 +83,9 @@ impl ModelEdit {
         if self.feature.is_some() || !params.is_object() || params.to_string().len() > 65536 {
             return false;
         }
-        let empty = |key: &str| match params.get(key) {
-            None | Some(Value::Null) => true,
-            Some(Value::String(value)) => value.trim().is_empty(),
-            Some(Value::Array(values)) => values.is_empty(),
-            _ => false,
-        };
+        let empty = |key: &str| empty_input(&params[key]);
         let source_missing = match self.operation.as_str() {
-            "solid.extrude" | "solid.revolve" | "solid.sweep" => empty("profile") && empty("sketch") && empty("faces") && empty("face"),
+            "solid.extrude" | "solid.revolve" | "solid.sweep" => missing_profile(params),
             "solid.fillet" | "solid.chamfer" | "sketch.fillet" => empty("edges"),
             "solid.offset_face" => empty("faces"),
             "solid.hole" => empty("sketch"),
@@ -1728,6 +1736,24 @@ impl SessionAdapter {
         Ok(())
     }
 
+    /// Use the settled form on tap-away. A previous preview can still be on screen
+    /// when the user clears the distance, and a newly typed depth may not have previewed yet.
+    pub fn empty_extrusion_draft(&self, edit: &ModelEdit, params: &Value) -> bool {
+        if edit.operation != "solid.extrude" || edit.feature.is_some() || !params.is_object() {
+            return false;
+        }
+        if missing_profile(params) {
+            return true;
+        }
+        if params["through_all"] == true || params.get("to").is_some() || params.get("distance2").is_some() {
+            return false;
+        }
+        match &params["distance"] {
+            Value::String(text) => text.trim().is_empty() || self.session.doc.eval(text, solidcraft_engine::doc::expr::Kind::Length).ok() == Some(0.),
+            distance => distance.as_f64() == Some(0.),
+        }
+    }
+
     pub fn prepare_model(&self, edit: &ModelEdit, mut params: Value, commit: bool) -> Result<PreparedModel, AdapterError> {
         self.validate_model(edit)?;
         if crate::assembly::supported(&edit.operation) {
@@ -2398,6 +2424,12 @@ impl Viewport {
         self.changed();
         Ok(())
     }
+    pub fn dismiss_model(&mut self, token: u64) -> Result<(), AdapterError> {
+        self.finish_model(token, None)?;
+        self.select(None, false);
+        Ok(())
+    }
+
     pub fn cancel_model(&mut self) {
         if let Some(edit) = self.modelling.as_ref().filter(|edit| edit.repair_source.is_some()) {
             self.updating = edit.repair_original.is_none();

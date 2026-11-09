@@ -1122,7 +1122,30 @@ fn modelling_face_extrusion_waits_for_user_distance_and_clearing_restores_source
     assert_eq!(response(id)["result"]["viewport"]["preview"], false);
     assert_eq!(response(id)["result"]["handle"]["distance"], 0.0);
     assert!((entry.adapter.lock().unwrap().snapshot().unwrap().volume_mm3 - 12_000.).abs() < 1e-6);
-    assert_eq!(request(id, &json!({"kind":"model","action":"commit","token":token,"params":typed}).to_string()), 0);
+    assert_eq!(request(id, &json!({"kind":"model","action":"preview","token":token,"params":typed}).to_string()), 0);
+    assert_eq!(request(id, &json!({"kind":"model","action":"viewport_tap","token":token,"params":empty}).to_string()), 0);
+    let dismissed = response(id)["result"].clone();
+    assert_eq!(dismissed["committed"], false);
+    assert!(dismissed["token"].is_null());
+    assert_eq!(dismissed["viewport"]["preview"], false);
+    assert_eq!(dismissed["workspace"]["selection"], json!([]));
+    assert_eq!(dismissed["workspace"]["geometry_revision"], model["workspace"]["geometry_revision"]);
+    assert_eq!(dismissed["workspace"]["modelling"]["timeline"], model["workspace"]["modelling"]["timeline"]);
+    assert_eq!(request(id, &json!({"kind":"model","action":"preview","token":token,"params":typed}).to_string()), -1);
+
+    let begin = json!({"kind":"model","action":"begin","operation":"solid.extrude","params":empty});
+    for (field, value) in [("distance", json!(0)), ("distance", json!("2 mm - 2 mm")), ("profile", Value::Null)] {
+        assert_eq!(request(id, &begin.to_string()), 0);
+        let token = response(id)["result"]["token"].clone();
+        let mut unstarted = typed.clone();
+        unstarted[field] = value;
+        assert_eq!(request(id, &json!({"kind":"model","action":"viewport_tap","token":token,"params":unstarted}).to_string()), 0);
+        assert_eq!(response(id)["result"]["committed"], false);
+    }
+    assert_eq!(request(id, &begin.to_string()), 0);
+    let token = response(id)["result"]["token"].clone();
+    assert_eq!(request(id, &json!({"kind":"model","action":"viewport_tap","token":token,"params":typed}).to_string()), 0);
+    assert_eq!(response(id)["result"]["committed"], true);
     assert!((entry.adapter.lock().unwrap().snapshot().unwrap().volume_mm3 - 18_000.).abs() < 1e-5);
     assert_eq!(sc_session_destroy(id), 0);
 }

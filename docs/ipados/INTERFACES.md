@@ -366,6 +366,10 @@ Native requests use `requestNumeric` or `requestModelling`:
 
 - Begin returns a token and current native form/parameter data. Numeric actions
   use preview/commit/cancel. Model actions also include inspect and selection.
+  For an empty viewport tap with tap-away Apply enabled, the host sends
+  `viewport_tap` with the settled form parameters and its token. A new Extrude
+  with no source or no depth is dismissed and deselected. A valid extrusion
+  follows the usual commit path, including Through All.
   After a handle drag, the host reads the settled draft with the read-only
   model action `state`. This preserves a newly grabbed contact and never queues
   another preview of the same parameters.

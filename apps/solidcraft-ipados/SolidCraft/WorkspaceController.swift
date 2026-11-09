@@ -25,7 +25,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     private let railScroll = UIScrollView()
     private let rail = WorkspaceToolStack()
     private let extrusionRailScroll = ContextualRailScrollView()
-    private var pendingTapAwayApply = false
+    private var pendingDraftApply: ModellingSubmission?
     private var draftAppliesOnTapAway = false
     private var applySolidOnTapAway = UserDefaults.standard.object(forKey: "SolidCraft.workspace.applySolidOnTapAway") as? Bool ?? true
     private weak var resultPicker: ExtrudeResultPicker?
@@ -238,7 +238,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     private var modellingContextInspectInFlight = false
     private var pendingModellingContext: [String: PresentationJSON]?
     private var modellingContextNeedsRefresh = false
-    private enum ModellingSubmission { case preview, commit }
+    private enum ModellingSubmission: String { case preview, commit, viewportTap = "viewport_tap" }
     private var submitAfterModellingContext: ModellingSubmission?
     private var selectedAssemblyRowID: String?
     private var lastOperationFeedback: [String] = []
@@ -577,7 +577,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         session.onModelHandleSettled = { [weak self] token, error in self?.readHandleResult(token, error: error) }
         session.onModelApplyRequested = { [weak self] token in
             guard let self, self.modellingToken == token else { return }
-            self.requestDraftApply()
+            self.requestDraftApply(.viewportTap)
         }
         session.onModelDismissed = { [weak self] token in
             guard let self, self.modellingToken == token else { return }
@@ -2261,13 +2261,13 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                 self.inspectorScroll.setContentOffset(.zero, animated: false)
                 self.properties.arrangedSubviews.forEach { self.properties.removeArrangedSubview($0); $0.removeFromSuperview() }
                 self.properties.addArrangedSubview(form)
-                form.onPreview = { [weak self] params in self?.evaluateModelling(params, commit: false) }
-                form.onLivePreview = { [weak self] params in self?.evaluateModelling(params, commit: false, live: true) }
+                form.onPreview = { [weak self] params in self?.evaluateModelling(params, submission: .preview) }
+                form.onLivePreview = { [weak self] params in self?.evaluateModelling(params, submission: .preview, live: true) }
                 form.onContextChange = { [weak self] params in self?.refreshModellingContext(params, submitAfter: .preview) }
                 form.onInlineChoice = { [weak self] params in self?.refreshModellingContext(params, submitAfter: .preview) }
                 form.onApply = { [weak self] params in
                     if self?.draftAppliesOnTapAway == true { self?.requestDraftApply() }
-                    else { self?.evaluateModelling(params, commit: true) }
+                    else { self?.evaluateModelling(params, submission: .commit) }
                 }
                 form.onCancel = { [weak self] in self?.cancelModelling() }
                 form.onFocus = { [weak self] in self?.canvas.cancelInput(); self?.revealField(); self?.updateAvailability() }
@@ -2360,23 +2360,24 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         else { closePanels() }
     }
 
-    private func requestDraftApply() {
+    private func requestDraftApply(_ submission: ModellingSubmission = .commit) {
         guard draftAppliesOnTapAway, let form = modellingInspector, !modellingCommitting else { return }
         form.endEditing(true)
-        pendingTapAwayApply = true
+        pendingDraftApply = submission
         drainDraftApply()
     }
 
     private func drainDraftApply() {
-        guard pendingTapAwayApply, let form = modellingInspector, !session.toolActivityInFlight,
+        guard let submission = pendingDraftApply, let form = modellingInspector, !session.toolActivityInFlight,
               handleRead == nil, !modellingInspectPending, !modellingContextInspectInFlight, modellingPreviewQueue.active == nil,
               form.handleEntryEnabled else { return }
-        pendingTapAwayApply = false
-        guard !ModellingFormPresentation.needsExtrusionDistance(form.params), !ModellingFormPresentation.needsCombineBodies(form.params) else {
+        pendingDraftApply = nil
+        guard submission == .viewportTap || !ModellingFormPresentation.needsExtrusionDistance(form.params),
+              !ModellingFormPresentation.needsCombineBodies(form.params) else {
             updateStatus()
             return
         }
-        evaluateModelling(form.params, commit: true)
+        evaluateModelling(form.params, submission: submission)
     }
 
     private func scheduleModellingPreview() {
@@ -2384,11 +2385,12 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         let expected = modellingGeneration
         modellingAutomaticPreview.schedule { [weak self] in
             guard let self, self.modellingGeneration == expected, let form = self.modellingInspector, form.automaticallyPreviews else { return }
-            self.evaluateModelling(form.params, commit: false, live: true)
+            self.evaluateModelling(form.params, submission: .preview, live: true)
         }
     }
 
-    private func evaluateModelling(_ params: [String: PresentationJSON], commit: Bool, live: Bool = false) {
+    private func evaluateModelling(_ params: [String: PresentationJSON], submission: ModellingSubmission, live: Bool = false) {
+        let commit = submission != .preview
         modellingAutomaticPreview.cancel()
         guard let token = modellingToken, let form = modellingInspector, !modellingCommitting else { return }
         if !commit, form.isAttachmentRepair, params["plane"] == nil || params["plane"] == .null { return }
@@ -2399,7 +2401,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             return
         }
         if modellingContextNeedsRefresh || modellingContextInspectInFlight {
-            refreshModellingContext(params, submitAfter: commit ? .commit : .preview)
+            refreshModellingContext(params, submitAfter: submission)
             return
         }
         if commit {
@@ -2415,7 +2417,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         valueEditor?.setBusy(true, committing: commit)
         modellingCommitting = commit
         form.setBusy(committing: commit, allowInput: live || valueEditor != nil); updateAvailability()
-        session.requestModelling(action: commit ? "commit" : "preview", token: token, params: params) { [weak self, weak form] result in
+        session.requestModelling(action: submission.rawValue, token: token, params: params) { [weak self, weak form] result in
             guard let self, self.modellingGeneration == expected, self.modellingToken == token else { return }
             self.modellingCommitting = false
             let queuedPreview = self.modellingPreviewQueue.complete()
@@ -2443,7 +2445,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                 valueEditor?.completePreview(revision: valueRevision, error: error.message)
                 self.updateModelValueChoices()
             }
-            if let next = queuedPreview, !commit { self.evaluateModelling(next, commit: false, live: true) }
+            if let next = queuedPreview, !commit { self.evaluateModelling(next, submission: .preview, live: true) }
             self.drainDraftApply()
 #if DEBUG
             let check = self.assemblyCheckEvaluated; self.assemblyCheckEvaluated = nil; check?(result, commit)
@@ -2466,7 +2468,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             case .success(let model):
                 form.inspected(model)
                 if let error, model.valid != true {
-                    self.pendingTapAwayApply = false
+                    self.pendingDraftApply = nil
                     form.failed(error)
                     self.failure = error.message
                 } else if model.valid == true {
@@ -2585,7 +2587,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
                     self.modellingContextNeedsRefresh = false
                     if let submission = self.submitAfterModellingContext, let current = form?.params {
                         self.submitAfterModellingContext = nil
-                        self.evaluateModelling(current, commit: submission == .commit, live: submission == .preview)
+                        self.evaluateModelling(current, submission: submission, live: submission == .preview)
                     } else {
                         self.modelValueEditor?.editor.setBusy(false)
                     }
@@ -2625,7 +2627,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         if modellingInspector?.minimal == true { inspectorOpen = false; view.setNeedsLayout() }
         modellingAutomaticPreview.cancel()
         modellingSelectionSource = nil
-        draftAppliesOnTapAway = false; pendingTapAwayApply = false
+        draftAppliesOnTapAway = false; pendingDraftApply = nil
         modellingGeneration &+= 1
         if let editor = modelValueEditor { editor.dismiss(animated: false) { [weak self] in self?.updateAvailability() } }
         modelValueEditor = nil; modelValue = nil; modelValueButton.isHidden = true
@@ -2781,7 +2783,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             form.editExpression(parameter, expression: expression)
             controller?.editor.setBusy(true, committing: commit)
             if commit && self.draftAppliesOnTapAway { self.requestDraftApply() }
-            else { self.evaluateModelling(form.params, commit: commit) }
+            else { self.evaluateModelling(form.params, submission: commit ? .commit : .preview) }
         }
         controller.editor.onPreview = { submit($0, false) }
         controller.editor.onApply = { submit($0, true) }
@@ -5573,7 +5575,7 @@ private extension FoundationController {
                 let report: [String: Any] = ["passed": issues.isEmpty, "issues": issues, "measurements": measurements,
                     "candidate": Bundle.main.object(forInfoDictionaryKey: "SolidCraftCandidate") as? String ?? "unstamped",
                     "at": ISO8601DateFormatter().string(from: Date()),
-                    "coverage": "Face selection, left actions, anchored Boolean list, handle drag, Cancel, checkmark, canvas and chrome acceptance with Undo, restored card preference; compact modelling tools and numeric entry; synthetic contacts and actions"]
+                    "coverage": "Face selection, empty-tap dismissal before depth entry, left actions, anchored Boolean list, handle drag, Cancel, checkmark, canvas and chrome acceptance with Undo, restored card preference; compact modelling tools and numeric entry; synthetic contacts and actions"]
                 try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
                     .write(to: directory.appendingPathComponent("compact-tools-check.json"), options: .atomic)
             } catch { print("Compact controls report: \(error)") }
@@ -5658,12 +5660,32 @@ private extension FoundationController {
             }
         }
         var finishMode = 0
-        func selectFace(_ tucked: Bool) {
+        func selectFace(_ tucked: Bool, dismissBeforeDrag: Bool = false) {
             tuckExtrudeOptions = tucked
             session.developmentSelectionTap([10, 10, 20]) { result in
                 guard case .success = result else { finish("Face tap failed"); return }
                 wait("face Extrude", until: { self.modellingInspector?.handleEntryEnabled == true && !self.modelValueButton.isHidden }) {
                     guard let form = self.modellingInspector else { finish("Missing Extrude"); return }
+                    if dismissBeforeDrag {
+                        guard let state = self.state, !state.selection.isEmpty, let count = state.modelling?.timeline.count,
+                              form.params["distance"] == .string(""), !self.canvas.displayingPreview else {
+                            finish("Expected a selected face with no extrusion depth"); return
+                        }
+                        capture("empty-tap-before")
+                        self.session.developmentSelectionTap(nil) { result in
+                            if case .failure(let error) = result { finish("Empty viewport tap failed: " + error.description) }
+                        }
+                        wait("dismiss Extrude before depth entry", until: {
+                            !self.modellingEditing && self.state?.selection.isEmpty == true && self.pending.isEmpty
+                        }) {
+                            guard self.state?.geometry_revision == state.geometry_revision, self.state?.modelling?.timeline.count == count,
+                                  !self.canvas.displayingPreview else { finish("Empty tap changed the model"); return }
+                            capture("empty-tap-after")
+                            measurements.append(["empty_tap_geometry_revision": state.geometry_revision, "timeline_count": count])
+                            selectFace(true)
+                        }
+                        return
+                    }
                     if !tucked {
                         guard form.extrusionBar == nil, self.inspectorPanel.frame.height > 180 else { finish("Previous face card unavailable"); return }
                         self.cancelModelling()
@@ -5801,7 +5823,7 @@ private extension FoundationController {
         }
         let fixture: [(String, [String: Any])] = [("file.new", [:]), ("solid.box", ["body_name": "Compact stock", "length": "30 mm", "width": "25 mm", "height": "20 mm"]), ("view.tool_handles", ["enabled": true]), ("view.fit", [:])]
         func setup(_ index: Int) {
-            guard index < fixture.count else { selectFace(true); return }
+            guard index < fixture.count else { selectFace(true, dismissBeforeDrag: true); return }
             session.command(fixture[index].0, params: fixture[index].1) { result in
                 guard case .success = result else { finish("fixture failed"); return }; setup(index + 1)
             }
@@ -6324,7 +6346,7 @@ private extension FoundationController {
             var params = form.params; params["radius"] = .string("6 mm")
             session.requestModelling(action: "inspect", token: token, params: params) { result in
                 guard case .success(let model) = result else { issues.append("numeric radius failed"); finish(); return }
-                form.contextRefreshed(model); self.evaluateModelling(form.params, commit: false)
+                form.contextRefreshed(model); self.evaluateModelling(form.params, submission: .preview)
                 wait("numeric radius preview", until: { ready(3) && abs((self.modelValue?.value ?? 0) - 6) < 0.0001 }) {
                     capture("preview"); applyAndHistory()
                 }

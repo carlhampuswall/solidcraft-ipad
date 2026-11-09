@@ -1169,8 +1169,7 @@ impl Viewport {
                     let sequence = self.contacts.requested_model_apply.map_or(1, |[_, n]| n.wrapping_add(1));
                     self.contacts.requested_model_apply = Some([token, sequence]);
                 } else {
-                    self.cancel_model();
-                    self.select(None, false);
+                    self.dismiss_model(token)?;
                     self.contacts.dismissed_model_token = Some(token);
                 }
                 self.changed();
