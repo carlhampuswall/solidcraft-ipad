@@ -117,10 +117,6 @@ fn component_and_path_required(schema: &mut Schema) {
     require(schema, "path");
 }
 
-fn path_only_required(schema: &mut Schema) {
-    require(schema, "path");
-}
-
 /// A component's `translate` as `component.insert_design` reads it: `[x, y, z]` or `{x, y, z}`
 /// in mm, finite and under 1e9 in length.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,15 +147,12 @@ impl JsonSchema for Translation {
     }
 }
 
-/// Insert a design file as a new component linked to it: its solid bodies as placed in that
-/// design, and a copy of its design properties. The link remembers the file, so
-/// `component.update_links` can read it again. One undo step. With `reuse`, a design already
-/// linked gets another placement instead of another link.
+/// Insert the design's solid bodies and properties as a component in one undo step.
+/// By default the component keeps a link to the file so it can be updated or placed again.
 #[derive(Debug, Deserialize, JsonSchema)]
-#[schemars(deny_unknown_fields, transform = path_only_required)]
-pub struct InsertDesignParams {
-    // Optional in the type and required in the schema (`path_only_required`).
-    /// The design (`.sc`) to link, by file path.
+#[schemars(deny_unknown_fields)]
+pub struct InsertDesignKeys {
+    /// The design (`.sc`) to insert, by file path.
     #[serde(default, deserialize_with = "path_required", skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "path_schema")]
     pub path: Option<String>,
@@ -173,10 +166,39 @@ pub struct InsertDesignParams {
     /// Where to place it, in mm from the parent's origin. Default: [0, 0, 0], also with `reuse`.
     #[serde(default)]
     pub translate: Option<Translation>,
+    /// Keep a link to the file. Default: true. False embeds an independent snapshot.
+    #[serde(default, deserialize_with = "link_flag", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub link: Option<bool>,
     /// Reuse an existing link to the same file when there is one, placing another occurrence of
     /// it. Default: false.
     #[serde(default)]
     pub reuse: Option<bool>,
+}
+
+fn link_flag<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(d).map(Some).map_err(|_| D::Error::custom(whole("`link` must be a boolean")))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(try_from = "InsertDesignKeys")]
+#[schemars(with = "InsertDesignKeys", transform = insert_design_schema)]
+pub struct InsertDesignParams(pub InsertDesignKeys);
+
+impl TryFrom<InsertDesignKeys> for InsertDesignParams {
+    type Error = String;
+
+    fn try_from(keys: InsertDesignKeys) -> Result<Self, Self::Error> {
+        if keys.link == Some(false) && keys.reuse == Some(true) {
+            return Err(whole("an embedded snapshot cannot reuse a linked component"));
+        }
+        Ok(Self(keys))
+    }
+}
+
+fn insert_design_schema(schema: &mut Schema) {
+    require(schema, "path");
+    schema.insert("not".into(), json!({"required": ["link", "reuse"], "properties": {"link": {"enum": [false]}, "reuse": {"enum": [true]}}}));
 }
 
 /// What `component.insert_design` returns.

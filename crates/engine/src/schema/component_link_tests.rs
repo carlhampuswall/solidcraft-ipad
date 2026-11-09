@@ -13,7 +13,7 @@ use crate::schema::{ParamCheck, input_schema_for, output_schema_for};
 
 #[test]
 fn schemas_and_the_key_check_agree() {
-    assert_keys(input_schema_for::<InsertDesignParams>(), &["name", "parent", "path", "reuse", "translate"]);
+    assert_keys(input_schema_for::<InsertDesignParams>(), &["link", "name", "parent", "path", "reuse", "translate"]);
     assert_keys(input_schema_for::<UpdateLinksParams>(), &["component", "components"]);
     assert_keys(input_schema_for::<RelinkParams>(), &["component", "path"]);
     assert_keys(input_schema_for::<BreakLinkParams>(), &["component"]);
@@ -32,6 +32,8 @@ fn strict_keeps_todays_errors() {
         ("component.insert_design", json!({"path": 5})),
         ("component.insert_design", json!({"path": null})),
         ("component.insert_design", json!({"path": "x".repeat(4096)})),
+        ("component.insert_design", json!({"path": "plate.solidcraft", "link": null})),
+        ("component.insert_design", json!({"path": "plate.solidcraft", "link": false, "reuse": true})),
         ("component.insert_design", json!({"path": "plate.solidcraft", "translate": [1, 2]})),
         ("component.insert_design", json!({"path": "plate.solidcraft", "translate": null})),
         ("component.insert_design", json!({"path": "plate.solidcraft", "translate": [1e9, 0, 0]})),
@@ -85,6 +87,9 @@ fn the_schemas_take_what_the_handlers_read() {
         input_schema_for::<InsertDesignParams>(),
         &[
             (json!({"path": "plate.solidcraft"}), true),
+            (json!({"path": "plate.solidcraft", "link": false}), true),
+            (json!({"path": "plate.solidcraft", "link": false, "reuse": true}), false),
+            (json!({"path": "plate.solidcraft", "link": null}), false),
             (json!({"path": "plate.solidcraft", "name": "P", "parent": "Arm", "translate": [1, 2, 3], "reuse": true}), true),
             (json!({"path": "plate.solidcraft", "parent": 4, "translate": {"x": 1, "y": 2, "z": 3}}), true),
             (json!({}), false),
@@ -185,6 +190,8 @@ fn link_replies_match_the_output_schema() {
     matches(output_schema_for::<InsertDesignResult>(), "component.insert_design", &second);
     let third = run("component.insert_design", json!({"path": c, "name": "C"}));
     matches(output_schema_for::<InsertDesignResult>(), "component.insert_design", &third);
+    let embedded = run("component.insert_design", json!({"path": c, "link": false}));
+    matches(output_schema_for::<InsertDesignResult>(), "component.insert_design", &embedded);
 
     let listed = run("component.links", json!({}));
     assert_eq!(listed["links"].as_array().map(Vec::len), Some(3), "{listed}");

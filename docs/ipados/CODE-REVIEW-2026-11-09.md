@@ -17,7 +17,7 @@ Keep subsequent work on the shared `develop` checkout.
 | Project library, references and browser | Pending |
 | Native workspace, input, session lifecycle and presentation | Pending |
 | Rust session, bridge, renderer and native ABI | Assembly traversal checked. History, lifecycle and reference polling pending. |
-| Fork edits to shared crates and dependency integration | Pending |
+| Fork edits to shared crates and dependency integration | Embedded import contract and vendored patch checked. Remaining shared deltas in review. |
 
 Compare the tag to the integrated upstream parent. For vendored solidcore,
 review the fork's compatibility patch against the recorded dependency pin.
@@ -38,3 +38,15 @@ Building an occurrence row and resolving a joint endpoint repeatedly walked
 the same assembly. The adapter now shares the validated placement list across
 browser construction, scene construction and lookups within each operation.
 All 24 assembly-filtered session tests passed.
+
+### Embedded project imports
+
+Strict command validation rejected the fork's `link: false` snapshot option.
+The input contract now accepts it and describes its incompatibility with
+reusing a linked component. A public command probe imported a saved box in
+strict mode and verified that it had a body and no external links. The engine
+library built on Rust 1.95. The engine test suite was not run.
+
+The 605 vendored solidcore source paths matched the integration's pinned
+checkout apart from the documented array-to-slice coercion in
+`blend/blend_corner/mixed.rs`.
