@@ -979,6 +979,13 @@ impl Viewport {
                         if !radius.is_finite() || (radius - handle.distance).abs() < 1e-6 {
                             return;
                         }
+                        if let Some(MoveDrag::Rotate { grip, .. }) = d.move_drag {
+                            let Some(axis) = grip.strip_prefix("rotate_") else { return };
+                            if !crate::modelling::change_move_rotation_axis(params, axis) {
+                                return;
+                            }
+                            handle.move_angle_degrees = Some(radius);
+                        }
                         handle.set_parameter(params, radius);
                         if self.automatic_subtract && params.get("_auto_subtract").is_none() && params["operation"] == "new" {
                             params["_auto_subtract"] = json!(true);
@@ -988,10 +995,7 @@ impl Viewport {
                             d.anchor_radius = radius;
                         }
                         if let Some(translation) = &mut handle.translation {
-                            if let Some(MoveDrag::Rotate { grip, .. }) = d.move_drag {
-                                params["rotation_axis"] = json!(grip.strip_prefix("rotate_"));
-                                handle.move_angle_degrees = Some(radius);
-                            } else {
+                            if !handle.angular {
                                 *translation += handle.normal * (radius - handle.distance);
                             }
                             self.contacts.active_move_parameter = Some((edit.token, handle.parameter.clone()));

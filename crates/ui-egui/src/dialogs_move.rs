@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use solidcore_record::Vec3;
 use solidcraft_engine::Sel;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
-use solidcraft_engine::doc::{Mat, apply_point, apply_vector, is_identity, mat_inverse, mat_mul, rigid};
+use solidcraft_engine::doc::{Mat, apply_point, apply_vector, is_identity, mat_inverse, mat_mul};
 use solidcraft_engine::geom::prelude::*;
 
 use crate::SolveApp;
@@ -77,6 +77,7 @@ fn switch_type(app: &SolveApp, d: &mut Dialog, m: usize) {
     }
     d.extra.remove("pivot");
     d.extra.remove("origin");
+    d.extra.remove("rotation_steps");
     d.active = if bodies_empty(d) { 0 } else { 1.min(d.inputs.len() - 1) };
 }
 
@@ -373,13 +374,7 @@ fn transform(app: &SolveApp, p: &Value) -> Result<Mat, String> {
         Some(a) if a.len() == 3 => Vec3::new(value(&a[0], len)?, value(&a[1], len)?, value(&a[2], len)?),
         _ => Vec3::ZERO,
     };
-    let Some(angle) = p.get("angle") else { return Ok(rigid(t, Vec3::ZERO, Vec3::Z, 0.0)) };
-    let axis = match p.get("axis").and_then(Value::as_array) {
-        Some(a) if a.len() == 3 => Vec3::new(value(&a[0], len)?, value(&a[1], len)?, value(&a[2], len)?),
-        _ => Vec3::Z,
-    };
-    let origin = p.get("origin").and_then(|v| serde_json::from_value::<Vec3>(v.clone()).ok()).unwrap_or(Vec3::ZERO);
-    Ok(rigid(t, origin, axis, value(angle, ang)?))
+    crate::move_preview::rotation_transform(&app.session.doc, p, t)
 }
 
 /// `p` with its translation and turn replaced by `m`'s.
@@ -391,6 +386,7 @@ fn with_transform(mut p: Value, m: &Mat) -> Value {
         o.remove("axis");
         o.remove("angle");
         o.remove("origin");
+        o.remove("rotation_steps");
     }
     if th.abs() > 1e-12 {
         p["axis"] = json!([axis.x, axis.y, axis.z]);
@@ -412,6 +408,9 @@ fn step(app: &SolveApp, d: &Dialog) -> Result<Step, String> {
     match *mode {
         TRANSLATE => p["translate"] = json!([x, y, z]),
         FREE => {
+            if let Some(steps) = d.extra.get("rotation_steps") {
+                p["rotation_steps"] = steps.clone();
+            }
             let a = [ang(app, rx)?, ang(app, ry)?, ang(app, rz)?];
             let angles = [rx, ry, rz];
             let turned: Vec<usize> = (0..3)

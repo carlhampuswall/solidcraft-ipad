@@ -921,25 +921,36 @@ enum PresentationJSON: Decodable, Equatable {
     static func parameter(_ path: String, in params: [String: PresentationJSON]) -> PresentationJSON? {
         var current = PresentationJSON.object(params)
         for key in path.split(separator: ".").map(String.init) {
-            guard case .object(let object) = current, let value = object[key] else { return nil }
-            current = value
+            switch current {
+            case .object(let object):
+                guard let child = object[key] else { return nil }
+                current = child
+            case .array(let array):
+                guard let index = Int(key), array.indices.contains(index) else { return nil }
+                current = array[index]
+            default: return nil
+            }
         }
         return current
     }
 
     static func setting(_ path: String, value: PresentationJSON, in params: [String: PresentationJSON]) -> [String: PresentationJSON] {
-        func replacing(_ object: [String: PresentationJSON], keys: ArraySlice<String>) -> [String: PresentationJSON] {
-            guard let key = keys.first else { return object }
-            var next = object
-            if keys.count == 1 { next[key] = value }
-            else {
-                let nested: [String: PresentationJSON]
-                if case .object(let existing) = next[key] { nested = existing } else { nested = [:] }
-                next[key] = .object(replacing(nested, keys: keys.dropFirst()))
+        func replacing(_ node: PresentationJSON, keys: ArraySlice<Substring>) -> PresentationJSON {
+            guard let first = keys.first else { return value }
+            let key = String(first), rest = keys.dropFirst()
+            if case .array(var elements) = node {
+                guard let index = Int(key), elements.indices.contains(index) else { return node }
+                elements[index] = replacing(elements[index], keys: rest)
+                return .array(elements)
             }
-            return next
+            var object: [String: PresentationJSON]
+            if case .object(let original) = node { object = original } else { object = [:] }
+            object[key] = replacing(object[key] ?? .null, keys: rest)
+            return .object(object)
         }
-        return replacing(params, keys: ArraySlice(path.split(separator: ".").map(String.init)))
+        let keys = path.split(separator: ".")
+        guard !keys.isEmpty, case .object(let result) = replacing(.object(params), keys: keys[...]) else { return params }
+        return result
     }
 }
 

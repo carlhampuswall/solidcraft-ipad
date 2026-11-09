@@ -27,6 +27,8 @@ enum K {
     Make,
     /// A direction: turned with the command's frame.
     Dir,
+    /// Ordered Move turns. Each axis is turned into the moved bodies' frame.
+    MoveRotations,
     /// A displacement with length expressions: turned without the frame's translation.
     Delta,
     /// A point the command's bodies move about: into the frame of those bodies (the command's
@@ -102,7 +104,7 @@ fn table(id: &str) -> &'static [(&'static str, K)] {
         // coordinates. Only free placement belongs in the active component's frame.
         "parts.insert" | "parts.fastener" => &[("point", Make), ("direction", Dir)],
         "appearance.assign" => &[("faces", Picks), ("bodies", Body), ("body", Body)],
-        "solid.move" => &[("bodies", Body), ("translate", Delta), ("axis", Dir), ("origin", Moved)],
+        "solid.move" => &[("bodies", Body), ("translate", Delta), ("axis", Dir), ("origin", Moved), ("rotation_steps", MoveRotations)],
         "solid.combine" => &[("target", Body), ("tools", Body)],
         "solid.remove" | "solid.bounding_solid" | "material.assign" => &[("bodies", Body)],
         _ => &[],
@@ -494,7 +496,7 @@ pub(crate) fn split_move(s: &Session, params: &Value) -> crate::Result<Option<Ve
         return Ok(None);
     }
     let Some(names) = params.get("bodies").and_then(Value::as_array) else { return Ok(None) };
-    let turns = params.get("axis").is_some() || params.get("angle").is_some();
+    let turns = ["axis", "angle", "rotation_steps"].iter().any(|key| params.get(*key).is_some());
     let alike = |a: &Mat, b: &Mat| {
         let columns = if turns { 4 } else { 3 };
         a.iter().zip(b).take(columns).all(|(x, y)| x.iter().zip(y).take(3).all(|(u, v)| (u - v).abs() <= 1e-9 * (1.0 + u.abs().max(v.abs()))))
@@ -680,6 +682,15 @@ fn map_local(s: &Session, world: &solidcraft_doc::ModelState, id: &str, params: 
                 Picks => m.picks(v, body.as_deref()),
                 Make => m.make(v),
                 Dir => m.dir(v),
+                MoveRotations => v.as_array().map(|steps| {
+                    let mut steps = steps.clone();
+                    for step in &mut steps {
+                        if let Some(axis) = step.get("axis").and_then(|axis| m.dir(axis)) {
+                            step["axis"] = axis;
+                        }
+                    }
+                    Value::Array(steps)
+                }),
                 Delta => m.dir(v).or_else(|| {
                     let frame = m.first.unwrap_or(m.f.active);
                     m.map_expr(&frame, v, map_vector_expr)

@@ -122,6 +122,17 @@ pub fn rigid(translate: Vec3, origin: Vec3, axis: Vec3, angle: f64) -> Mat {
     m
 }
 
+/// Compose turns about fixed axes in the order given, around a common pivot, then translate.
+pub fn move_transform(translate: Vec3, pivot: Vec3, rotations: impl IntoIterator<Item = (Vec3, f64)>) -> Mat {
+    let mut transform = IDENTITY;
+    for (axis, angle) in rotations {
+        transform = mat_mul(&rigid(Vec3::ZERO, Vec3::ZERO, axis, angle), &transform);
+    }
+    let offset = pivot - apply_vector(&transform, pivot) + translate;
+    transform[3] = [offset.x, offset.y, offset.z, 1.];
+    transform
+}
+
 /// A placement of a component inside a parent component.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Occurrence {

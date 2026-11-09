@@ -429,7 +429,9 @@ move
     Y distance = move.y (Length)
     Z distance = move.z (Length)
     Angle = move.angle (Angle)
-  expressions: move.x, move.y, move.z, move.angle
+    Angle = move.first (Angle)
+    Angle = move.second (Angle)
+  expressions: move.x, move.y, move.z, move.angle, move.first, move.second
 import
 mesh_convert
   inputs:

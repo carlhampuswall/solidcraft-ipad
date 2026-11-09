@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use solidcore_record::Vec3;
-use solidcraft_engine::doc::{Document, Mat, apply_point, apply_vector, expr::Kind, rigid};
+use solidcraft_engine::doc::{Document, Mat, apply_point, apply_vector, expr::Kind, move_transform};
 use solidcraft_engine::geom::{Aabb3, Mesh};
 
 use crate::{
@@ -59,20 +59,7 @@ impl MovePreview {
             None => Vec3::ZERO,
             _ => return None,
         };
-        let axis = match params.get("axis") {
-            Some(Value::Array(a)) if a.len() == 3 => Vec3::new(a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?),
-            None => Vec3::Z,
-            _ => return None,
-        };
-        let angle = match params.get("angle") {
-            None | Some(Value::Null) => 0.0,
-            Some(Value::String(e)) => doc.eval(e, Kind::Angle).ok()?,
-            Some(Value::Number(n)) => doc.eval(&n.to_string(), Kind::Angle).ok()?,
-            _ => return None,
-        };
-        if !(translate.is_finite() && axis.is_finite() && angle.is_finite()) || (angle != 0.0 && axis.normalized().is_none()) {
-            return None;
-        }
+        let m = rotation_transform(doc, params, translate).ok()?;
         let bodies: Vec<String> = params.get("bodies")?.as_array()?.iter().map(|b| b.as_str().map(str::to_string)).collect::<Option<_>>()?;
         // The components copied (`occurrences`): their bodies are drawn moved, as copies of them.
         let components: Vec<Vec<u64>> = match params.get("occurrences") {
@@ -104,8 +91,6 @@ impl MovePreview {
             self.cached = Some(Cached { document: app.session.doc.clone(), revision: app.session.revision, names: names.clone(), meshes });
         }
         let cache = self.cached.as_ref()?;
-        // About the world origin, as the Move feature turns bodies (`kernel::transform`).
-        let m = rigid(translate, Vec3::ZERO, axis, angle);
         let mut scene = GpuScene::default();
         let removed = scene.color(colors.removed);
         let mut bounds = Aabb3::EMPTY;
@@ -133,6 +118,37 @@ impl MovePreview {
             bounds,
         }))
     }
+}
+
+/// Evaluate the same ordered turns for the mesh preview and the dialog's accumulated transform.
+pub(super) fn rotation_transform(doc: &Document, params: &Value, translate: Vec3) -> Result<Mat, String> {
+    let vector = |v: &Value| serde_json::from_value::<Vec3>(v.clone()).ok().filter(|p| p.is_finite()).ok_or_else(|| "not a vector".to_string());
+    if !translate.is_finite() {
+        return Err("not a number".into());
+    }
+    let turn = |axis: Vec3, angle: &Value| -> Result<(Vec3, f64), String> {
+        let radians = match angle {
+            Value::String(e) => doc.eval(e, Kind::Angle).map_err(|e| e.to_string())?,
+            Value::Number(n) => doc.eval(&n.to_string(), Kind::Angle).map_err(|e| e.to_string())?,
+            _ => return Err("not a number".into()),
+        };
+        if !radians.is_finite() || (radians != 0. && axis.normalized().is_none()) {
+            return Err("invalid rotation".into());
+        }
+        Ok((axis, radians))
+    };
+    let mut rotations = Vec::new();
+    if let Some(steps) = params.get("rotation_steps") {
+        for step in steps.as_array().ok_or("invalid rotation steps")? {
+            rotations.push(turn(vector(&step["axis"])?, &step["angle"])?);
+        }
+    }
+    let axis = params.get("axis").map(vector).transpose()?.unwrap_or(Vec3::Z);
+    if !params["angle"].is_null() {
+        rotations.push(turn(axis, &params["angle"])?);
+    }
+    let pivot = params.get("origin").map(vector).transpose()?.unwrap_or(Vec3::ZERO);
+    Ok(move_transform(translate, pivot, rotations))
 }
 
 /// `mesh` moved by `m`, in the colour of geometry the feature adds, or the body's own where
@@ -203,6 +219,21 @@ mod tests {
         // A copy keeps the original shown.
         let copy = [("solid.move".to_string(), json!({"bodies": ["Plate"], "translate": [0, 0, 10], "copy": true}))];
         assert!(pv.compute(&app, &copy, c).unwrap().unwrap().replaced.is_empty());
+    }
+
+    #[test]
+    fn preview_applies_earlier_turns_before_the_active_angle_about_the_pivot() {
+        let app = app();
+        let cmds = [(
+            "solid.move".to_string(),
+            json!({
+                "bodies":["Plate"], "origin":[10.,5.,2.5], "translate":[0,3,0],
+                "rotation_steps":[{"axis":[1,0,0], "angle":"90 deg"}], "axis":[0,0,1], "angle":"90 deg"
+            }),
+        )];
+        let built = MovePreview::default().compute(&app, &cmds, colors(&app)).unwrap().unwrap();
+        assert!(near(built.bounds.min, Vec3::new(7.5, -2., -2.5)), "{:?}", built.bounds);
+        assert!(near(built.bounds.max, Vec3::new(12.5, 18., 7.5)), "{:?}", built.bounds);
     }
 
     /// Anything it can't take is left to the scratch-design preview.

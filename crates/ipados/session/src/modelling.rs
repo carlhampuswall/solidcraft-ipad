@@ -449,6 +449,28 @@ fn zero_move_angle(angle: Option<&Value>) -> bool {
     angle.is_none_or(|v| v.as_f64() == Some(0.) || v.as_str().is_some_and(|s| matches!(s.trim(), "0" | "-0" | "0 deg" | "-0 deg")))
 }
 
+/// Switch a Move's active world axis, retaining the previous turn's raw expression.
+pub(crate) fn change_move_rotation_axis(params: &mut Value, axis: &str) -> bool {
+    if !matches!(axis, "x" | "y" | "z") || !params.is_object() || move_rotation_axis(params.get("rotation_axis")).is_none() {
+        return false;
+    }
+    let previous = params["rotation_axis"].as_str().unwrap_or("z");
+    if previous == axis {
+        return true;
+    }
+    if !zero_move_angle(params.get("angle")) {
+        let turn = json!({"axis":previous, "angle":params["angle"]});
+        if params.get("rotation_steps").is_none() {
+            params["rotation_steps"] = json!([]);
+        }
+        let Some(steps) = params["rotation_steps"].as_array_mut() else { return false };
+        steps.push(turn);
+    }
+    params["rotation_axis"] = json!(axis);
+    params["angle"] = json!("0 deg");
+    true
+}
+
 fn boolean_choices() -> Vec<Value> {
     vec![option("false", json!(false)), option("true", json!(true))]
 }
@@ -750,8 +772,16 @@ impl SessionAdapter {
                             visit(v, if path.is_empty() { key.clone() } else { format!("{path}.{key}") }, inputs, rows, input_names, fields);
                         }
                     }
+                    Value::Array(items) if path == "rotation_steps" => {
+                        for (index, item) in items.iter_mut().enumerate() {
+                            visit(item, format!("{path}.{index}"), inputs, rows, input_names, fields);
+                        }
+                    }
                     Value::String(text) => {
-                        if let Some((label, _, kind)) = inputs.iter().find(|(_, e, _)| e == text) {
+                        let angle = path == "angle" || (path.starts_with("rotation_steps.") && path.ends_with(".angle"));
+                        if let Some((label, _, kind)) =
+                            inputs.iter().find(|(_, e, kind)| e == text && (!angle || *kind == solidcraft_engine::doc::expr::Kind::Angle))
+                        {
                             if let Some(row) = rows.iter().find(|r| input_names.contains(&r.name) && r.name == *text) {
                                 *text = row.expression.clone();
                             }
@@ -1300,6 +1330,17 @@ impl SessionAdapter {
         let canvas_selection = params.is_none();
         let sketch_edges = (canvas_selection && edit.operation == "sketch.fillet").then(|| refreshed.params["edges"].clone());
         refreshed.params = params.unwrap_or_else(|| edit.params.clone());
+        if edit.operation == "solid.move"
+            && refreshed.params["rotation_axis"] != edit.params["rotation_axis"]
+            && refreshed.params["rotation_steps"] == edit.params["rotation_steps"]
+        {
+            // The native axis selector submits its new choice with the old active angle.
+            let choice = refreshed.params["rotation_axis"].as_str().ok_or_else(|| error("bad_params", "ui.ipados.body_move.choose_axis"))?.to_owned();
+            refreshed.params["rotation_axis"] = edit.params.get("rotation_axis").cloned().unwrap_or_else(|| json!("z"));
+            if !change_move_rotation_axis(&mut refreshed.params, &choice) {
+                return Err(error("bad_params", "ui.ipados.body_move.choose_axis"));
+            }
+        }
         if edit.live_profile_picking() {
             if edit.source_selection_changed && (canvas_selection || refreshed.params["profile"] == edit.params["profile"]) {
                 refreshed.params["profile"] = self.extrusion_source_reference(edit, selection)?;
@@ -1871,6 +1912,7 @@ impl SessionAdapter {
         if edit.operation != "solid.move"
             || self.validate_model(edit).is_err()
             || params["copy"] != false
+            || params.get("rotation_steps").is_some_and(|s| !s.as_array().is_some_and(Vec::is_empty))
             || !zero_move_angle(params.get("angle"))
             || move_rotation_axis(params.get("rotation_axis")).is_none()
             || params["body"] != edit.params["body"]
@@ -1927,11 +1969,25 @@ impl SessionAdapter {
             let axis = move_rotation_axis(params.get("rotation_axis")).ok_or_else(|| error("bad_params", "ui.ipados.body_move.choose_axis"))?;
             let copy = params["copy"].as_bool().ok_or_else(|| error("bad_params", "ui.ipados.body_move.choose_copy"))?;
             p = json!({"bodies":[name],"translate":[params["translate_x"], params["translate_y"], params["translate_z"]],"copy":copy});
-            if !zero_move_angle(params.get("angle")) {
+            if let Some(steps) = params.get("rotation_steps") {
+                let steps = steps.as_array().ok_or_else(|| error("bad_params", "ui.ipados.body_move.choose_axis"))?;
+                let mut rotations = Vec::with_capacity(steps.len());
+                for step in steps {
+                    let axis = step
+                        .get("axis")
+                        .and_then(|v| move_rotation_axis(Some(v)))
+                        .ok_or_else(|| error("bad_params", "ui.ipados.body_move.choose_axis"))?;
+                    rotations.push(json!({"axis":axis, "angle":step["angle"]}));
+                }
+                if !rotations.is_empty() {
+                    p["rotation_steps"] = Value::Array(rotations);
+                }
+            }
+            if p.get("rotation_steps").is_some() || !zero_move_angle(params.get("angle")) {
                 let origin = body.body.exact_bounds().map_err(|e| error("geometry", e.to_string()))?.center();
                 p["origin"] = json!(origin);
                 p["axis"] = json!(axis);
-                p["angle"] = params["angle"].clone();
+                p["angle"] = params.get("angle").cloned().unwrap_or_else(|| json!("0 deg"));
             }
         }
         let target_feature = edit.feature.and_then(|id| self.session.doc.feature(id));

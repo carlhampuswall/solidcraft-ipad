@@ -236,7 +236,10 @@ pub(super) fn fixtures() -> Vec<(&'static str, Value)> {
             "surface_trim_mutual",
             json!({"type": "surface_trim", "body": "B", "plane": plane("trim"), "keep": o, "with": "B", "keep_with": [o, o], "stitch": true, "extend": true}),
         ),
-        ("move", json!({"type": "move", "bodies": ["B"], "translate": ["move.x", "move.y", "move.z"], "angle": "move.angle"})),
+        (
+            "move",
+            json!({"type": "move", "bodies": ["B"], "translate": ["move.x", "move.y", "move.z"], "angle": "move.angle", "rotation_steps": [{"axis":[1.0,0.0,0.0], "angle":"move.first"}, {"axis":[0.0,0.0,1.0], "angle":"move.second"}]}),
+        ),
         ("import", json!({"type": "import", "file": "a.step", "step": ""})),
         ("mesh_convert", json!({"type": "mesh_convert", "body": "B", "tolerance": "mesh_convert.tolerance"})),
         ("mesh_import", json!({"type": "mesh_import", "file": "a.stl", "meshes": []})),

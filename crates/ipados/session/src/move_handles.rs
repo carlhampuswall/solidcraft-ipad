@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use solidcore_record::Vec3;
 use solidcraft_engine::{geom::prelude::*, view::Palette};
-use solidcraft_render::{Camera, Mat4, Scene, SceneLine};
+use solidcraft_render::{Camera, Mat4, Rgb, Scene, SceneLine};
 
 use crate::{Viewport, modelling::ModelHandle, picking::project};
 
@@ -173,45 +173,55 @@ impl MoveHandles {
             let [a, b, c] = arc.landmarks().map(|p| self.projected_offset(p));
             Some([a?, b?, c?])
         });
+        let clearance = |p: Vec3| {
+            let mut clearance = p.len() - CENTER_RADIUS;
+            for direction in self.directions {
+                let end = self.tip_offset(direction);
+                let d = if direction == Vec3::ZERO { p.dist(end) } else { p.dist_to_segment(direction * CENTER_RADIUS, end) };
+                clearance = clearance.min(d);
+            }
+            for &[a, b, c] in existing.iter().flatten() {
+                clearance = clearance.min(p.dist_to_segment(a, b)).min(p.dist_to_segment(b, c));
+            }
+            clearance
+        };
         let mut best = None;
         let mut best_score = f64::NEG_INFINITY;
-        let first = if winding > 0. { -start_angle } else { ARC_HALF_ANGLE };
-        let slack = std::f64::consts::FRAC_PI_2 - (ARC_HALF_ANGLE - start_angle);
-        for fraction in [0.5, 0.25, 0.75, 0., 1.] {
-            let (s, c) = (first + slack * fraction).sin_cos();
-            let radial = u * c + v * s;
-            let arc = RotationArc { radial, tangent: axis.cross(radial), radius, start_angle };
-            let offsets = arc.landmarks();
-            let [Some(tail), Some(mid), Some(tip)] = offsets.map(|p| self.projected_offset(p)) else { continue };
-            if edge_on {
-                // An edge-on arc crossing the silhouette would double back on itself.
-                let sides = offsets.into_iter().zip([tail, mid, tip]).map(|(p, screen)| {
-                    let [x, y] = self.screen_point(screen);
-                    let (_, ray) = self.camera.ray(x, y, self.size[0], self.size[1]);
-                    p.dot(ray)
-                });
-                let margin = radius * 0.03;
-                if !sides.clone().all(|v| v > margin) && !sides.clone().all(|v| v < -margin) {
-                    continue;
+        // From some views the third translation shaft projects straight across this
+        // quadrant. Try a shorter arc farther out only if the first placement overlaps.
+        for (radius, start_angle) in [(radius, start_angle), (radius + LENGTH * 0.55, -ARC_HALF_ANGLE)] {
+            let first = if winding > 0. { -start_angle } else { ARC_HALF_ANGLE };
+            let slack = std::f64::consts::FRAC_PI_2 - (ARC_HALF_ANGLE - start_angle);
+            let mut best_gap = 0.;
+            for fraction in [0.5, 0.25, 0.75, 0., 1.] {
+                let (s, c) = (first + slack * fraction).sin_cos();
+                let radial = u * c + v * s;
+                let arc = RotationArc { radial, tangent: axis.cross(radial), radius, start_angle };
+                let offsets = arc.landmarks();
+                let [Some(tail), Some(mid), Some(tip)] = offsets.map(|p| self.projected_offset(p)) else { continue };
+                if edge_on {
+                    // An edge-on arc crossing the silhouette would double back on itself.
+                    let sides = offsets.into_iter().zip([tail, mid, tip]).map(|(p, screen)| {
+                        let [x, y] = self.screen_point(screen);
+                        let (_, ray) = self.camera.ray(x, y, self.size[0], self.size[1]);
+                        p.dot(ray)
+                    });
+                    let margin = radius * 0.03;
+                    if !sides.clone().all(|v| v > margin) && !sides.clone().all(|v| v < -margin) {
+                        continue;
+                    }
+                }
+                let at_grip = clearance(mid);
+                let gap = arc.points().into_iter().filter_map(|p| self.projected_offset(p)).map(clearance).fold(f64::INFINITY, f64::min);
+                let score = at_grip.min(25.) + 2. * gap.min(12.) + mid.dist(tip).min(mid.dist(tail)).min(18.);
+                if score > best_score + 1e-6 {
+                    best = Some(arc);
+                    best_score = score;
+                    best_gap = gap;
                 }
             }
-            let clearance = |p: Vec3| {
-                let mut clearance = p.len() - CENTER_RADIUS;
-                for direction in self.directions {
-                    let end = self.tip_offset(direction);
-                    let d = if direction == Vec3::ZERO { p.dist(end) } else { p.dist_to_segment(direction * 18., end) };
-                    clearance = clearance.min(d);
-                }
-                for &[a, b, c] in existing.iter().flatten() {
-                    clearance = clearance.min(p.dist_to_segment(a, b)).min(p.dist_to_segment(b, c));
-                }
-                clearance
-            };
-            let at_grip = clearance(mid);
-            let score = at_grip.min(25.) + at_grip.min(clearance(tail)).min(clearance(tip)).min(25.) + mid.dist(tip).min(mid.dist(tail) * 0.5);
-            if score > best_score + 1e-6 {
-                best = Some(arc);
-                best_score = score;
+            if edge_on || best_gap >= 8. {
+                break;
             }
         }
         best
@@ -320,30 +330,37 @@ impl MoveHandles {
                 })
                 .collect()
         };
-        for (direction, color) in self.directions.into_iter().zip(Palette::DEFAULT.axes) {
-            let line = |points| SceneLine { points, color, alpha: 1., width: 3.5 * scale, on_top: true };
-            if direction == Vec3::ZERO {
-                scene.lines.push(line(ring(self.tip_offset(direction), 7.)));
-            } else {
-                let side = self.right * direction.dot(self.up) - self.up * direction.dot(self.right);
-                let tip = world(direction * LENGTH);
-                let base = direction * (LENGTH - 12.);
-                scene.lines.push(line(vec![world(direction * CENTER_RADIUS), tip]));
-                scene.lines.push(line(vec![world(base + side * 6.), tip, world(base - side * 6.)]));
+        // Paint both parts of each arrow's casing before its foreground so no
+        // dark seam divides the head and shaft. Translation arrows pass in front.
+        let stroke = |scene: &mut Scene, paths: &[Vec<Vec3>], color: Rgb, width: f64| {
+            for (color, width) in [(Palette::DEFAULT.edge, width + 1.5), (color, width)] {
+                for points in paths {
+                    scene.lines.push(SceneLine { points: points.clone(), color, alpha: 1., width: width * scale, on_top: true });
+                }
             }
-        }
-        for (arc, color) in self.arcs.into_iter().zip(Palette::DEFAULT.axes) {
-            let Some(arc) = arc else { continue };
-            let line = |points| SceneLine { points, color, alpha: 1., width: 3.5 * scale, on_top: true };
-            scene.lines.push(line(arc.points().into_iter().map(world).collect()));
+        };
+        let arrowhead = |tip: Vec3, direction: Vec3, length: f64, width: f64| {
+            let side = self.right * direction.dot(self.up) - self.up * direction.dot(self.right);
+            let base = tip - direction * length;
+            vec![world(base + side * width), world(tip), world(base - side * width)]
+        };
+        let foreground = Palette::DEFAULT.background.0;
+        for arc in self.arcs.into_iter().flatten() {
             let Some(tip) = self.projected_offset(arc.offset(ARC_HALF_ANGLE)) else { continue };
             let Some(prev) = self.projected_offset(arc.offset(ARC_HALF_ANGLE - 0.01)) else { continue };
             let Some(direction) = (tip - prev).normalized() else { continue };
-            let side = self.right * direction.dot(self.up) - self.up * direction.dot(self.right);
-            let base = tip - direction * 9.;
-            scene.lines.push(line(vec![world(base + side * 5.), world(tip), world(base - side * 5.)]));
+            let line = arc.points().into_iter().map(world).collect();
+            stroke(scene, &[line, arrowhead(tip, direction, 7.5, 4.)], foreground, 2.5);
         }
-        scene.lines.push(SceneLine { points: ring(Vec3::ZERO, 8.), color: Palette::DEFAULT.edge, alpha: 1., width: 5. * scale, on_top: true });
-        scene.lines.push(SceneLine { points: ring(Vec3::ZERO, 8.), color: Palette::DEFAULT.body, alpha: 1., width: 2. * scale, on_top: true });
+        for direction in self.directions {
+            let tip = self.tip_offset(direction);
+            if direction == Vec3::ZERO {
+                stroke(scene, &[ring(tip, 7.)], foreground, 2.5);
+            } else {
+                let line = vec![world(direction * CENTER_RADIUS), world(tip)];
+                stroke(scene, &[line, arrowhead(tip, direction, 10., 5.)], foreground, 3.);
+            }
+        }
+        stroke(scene, &[ring(Vec3::ZERO, 8.)], foreground, 2.5);
     }
 }

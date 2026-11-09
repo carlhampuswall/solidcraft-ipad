@@ -1250,6 +1250,17 @@ struct WorkspaceChecks {
         try require(PresentationJSON.parameter("extent.type", in: draft) == .string("distance"), "extent mode was replaced")
         try require(draft["extent.distance"] == nil && draft["target"] == definition["target"] && draft["sections"] == definition["sections"], "draft corrupted opaque native references")
         try require(PresentationJSON.parameter("extent.distance", in: definition) == .string("width / 2"), "draft mutated original definition")
+        let turns: [String: PresentationJSON] = ["rotation_steps": .array([
+            .object(["axis": .array([.number(1), .number(0), .number(0)]), "angle": .string("firstTurn")]),
+            .object(["axis": .array([.number(0), .number(1), .number(0)]), "angle": .string("30 deg")])
+        ])]
+        let revised = PresentationJSON.setting("rotation_steps.1.angle", value: .string("-20 deg"), in: turns)
+        try require(PresentationJSON.parameter("rotation_steps.1.angle", in: revised) == .string("-20 deg") &&
+                    PresentationJSON.parameter("rotation_steps.0", in: revised) == PresentationJSON.parameter("rotation_steps.0", in: turns) &&
+                    PresentationJSON.parameter("rotation_steps.1.axis", in: revised) == PresentationJSON.parameter("rotation_steps.1.axis", in: turns),
+                    "editing a saved rotation changed its axis or an earlier turn")
+        try require(PresentationJSON.setting("rotation_steps.9.angle", value: .string("0 deg"), in: turns) == turns,
+                    "an invalid rotation index damaged the saved turns")
         let exactJSON = try JSONSerialization.data(withJSONObject: draft.mapValues(\.value), options: [.sortedKeys])
         let roundTrip = try JSONDecoder().decode([String: PresentationJSON].self, from: exactJSON)
         try require(roundTrip == draft && PresentationJSON.parameter("target.feature", in: roundTrip) == .unsignedInteger(UInt64.max), "native integer reference did not round-trip")

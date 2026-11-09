@@ -178,7 +178,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("presspull")
         .key("Q")
         .params("face: [x,y,z] and distance: expr (positive adds material, negative cuts), or edges: [[x,y,z]…] and distance (a fillet); body?: the body the face or edges are on (for edges, as for solid.fillet)"),
-    CommandSpec::new("solid.move", "Move/Copy", move_bodies).at("SOLID", "MODIFY").icon("move").key("M").enabled(not_in_sketch).params("bodies: [names]; translate?: [x,y,z] (exprs or numbers); axis?: [x,y,z]; origin?: rotation pivot [x,y,z] in the world; angle?: expr; copy?: bool (default false: keeps the original bodies and transforms a new copy instead of moving them in place); occurrences?: [occurrence paths, root first] (only with copy: each component is copied as an independent component, as Paste New copies it, and the copy moves by the same translate, axis and angle in the world; the reply lists the copies in occurrences)"),
+    CommandSpec::new("solid.move", "Move/Copy", move_bodies).at("SOLID", "MODIFY").icon("move").key("M").enabled(not_in_sketch).params("bodies: [names]; translate?: [x,y,z] (exprs or numbers); axis?: [x,y,z]; origin?: rotation pivot [x,y,z] in the world; angle?: expr; rotation_steps?: [{axis: [x,y,z], angle: expr}] (earlier turns about the same pivot, applied in order before angle and translation); copy?: bool (default false: keeps the original bodies and transforms a new copy instead of moving them in place); occurrences?: [occurrence paths, root first] (only with copy: each component is copied as an independent component, as Paste New copies it, and the copy moves by the same translate, axis and angle in the world; the reply lists the copies in occurrences)"),
 ];
 
 /// Where an extrude starts and which way is positive: a point inside the (first) profile or
@@ -2314,8 +2314,30 @@ fn copied_components(p: &Value) -> Result<Option<Vec<Vec<u64>>>> {
     Ok(Some(paths))
 }
 
-/// The translation (mm) and turn (radians, if any) of a move in the world.
-fn world_move(s: &Session, p: &Value) -> Result<(Vec<f64>, Option<f64>)> {
+/// The earlier turns of a compound Move; the current angle remains the last turn.
+fn move_rotation_steps(p: &Value) -> Result<Vec<solidcraft_doc::MoveRotation>> {
+    let cmd = "solid.move";
+    let Some(steps) = p.get("rotation_steps") else { return Ok(Vec::new()) };
+    let steps = steps
+        .as_array()
+        .filter(|steps| steps.len() <= solidcraft_doc::MAX_PARAMS)
+        .ok_or_else(|| bad(cmd, "rotation_steps must be a list of at most 10000 turns"))?;
+    steps
+        .iter()
+        .map(|step| {
+            let axis = step
+                .get("axis")
+                .and_then(vec3)
+                .filter(|a| a.normalized().is_some())
+                .ok_or_else(|| bad(cmd, "each rotation step needs a nonzero axis"))?;
+            let angle = req_expr(cmd, step, "angle")?;
+            Ok(solidcraft_doc::MoveRotation { axis: Dir(axis), angle })
+        })
+        .collect()
+}
+
+/// The evaluated move sent to occurrence.move, in world coordinates.
+fn world_move(s: &Session, p: &Value) -> Result<Value> {
     let cmd = "solid.move";
     let length = |v: &Value| -> Result<f64> {
         match v {
@@ -2333,7 +2355,34 @@ fn world_move(s: &Session, p: &Value) -> Result<(Vec<f64>, Option<f64>)> {
         Some(a) => Some(s.doc.eval(&a, Kind::Angle).map_err(|e| bad(cmd, format!("angle: {e}")))?),
         None => None,
     };
-    Ok((translate, angle))
+    let steps = move_rotation_steps(p)?;
+    if steps.is_empty() {
+        let mut transform = json!({"translate": translate});
+        for key in ["axis", "origin"] {
+            if let Some(v) = p.get(key) {
+                transform[key] = v.clone();
+            }
+        }
+        if let Some(angle) = angle {
+            transform["angle"] = json!(angle);
+        }
+        return Ok(transform);
+    }
+    let mut turns = Vec::with_capacity(steps.len() + 1);
+    for step in steps {
+        turns.push((step.axis.0, s.doc.eval(&step.angle, Kind::Angle).map_err(|e| bad(cmd, format!("rotation_steps angle: {e}")))?));
+    }
+    let axis = super::component::move_vector(p, "axis", Vec3::Z, false, cmd)?;
+    if angle.is_some_and(|value| value != 0.) && axis.normalized().is_none() {
+        return Err(bad(cmd, "invalid rotation axis"));
+    }
+    turns.push((axis, angle.unwrap_or(0.)));
+    let origin = super::component::move_vector(p, "origin", Vec3::ZERO, true, cmd)?;
+    let delta = vec3(&json!(translate)).ok_or_else(|| bad(cmd, "invalid translation"))?;
+    let matrix = solidcraft_doc::move_transform(delta, origin, turns);
+    // occurrence.move accepts a row-major matrix on the wire.
+    let rows: [[f64; 4]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| matrix[c][r]));
+    Ok(json!({"matrix": rows}))
 }
 
 /// A copying move of components (`occurrences`, with `copy`): each picked placement's component is
@@ -2343,7 +2392,7 @@ fn world_move(s: &Session, p: &Value) -> Result<(Vec<f64>, Option<f64>)> {
 /// `move_body_feature`) in the same command, so the whole move is one undo step.
 fn copy_components(s: &mut Session, p: &Value, paths: Vec<Vec<u64>>) -> Result<Value> {
     let cmd = "solid.move";
-    let (translate, angle) = world_move(s, p)?;
+    let transform = world_move(s, p)?;
     let paste = super::find_command("component.paste_new").ok_or_else(|| EngineError::UnknownCommand("component.paste_new".into()))?;
     let mover = super::find_command("occurrence.move").ok_or_else(|| EngineError::UnknownCommand("occurrence.move".into()))?;
     // A component inside another one copied here comes with its parent's copy.
@@ -2379,16 +2428,10 @@ fn copy_components(s: &mut Session, p: &Value, paths: Vec<Vec<u64>>) -> Result<V
         // The copy is placed by the same parent placement as its source.
         let mut at = path[..path.len() - 1].to_vec();
         at.push(copy);
-        let mut q = json!({"occurrence": copy, "path": at, "space": "world", "translate": translate});
-        if let Some(axis) = p.get("axis") {
-            q["axis"] = axis.clone();
-        }
-        if let Some(origin) = p.get("origin") {
-            q["origin"] = origin.clone();
-        }
-        if let Some(angle) = angle {
-            q["angle"] = json!(angle);
-        }
+        let mut q = transform.clone();
+        q["occurrence"] = json!(copy);
+        q["path"] = json!(at);
+        q["space"] = json!("world");
         mover.run_nested(s, &q)?;
         copies.push(copy);
     }
@@ -2408,21 +2451,15 @@ fn copy_components(s: &mut Session, p: &Value, paths: Vec<Vec<u64>>) -> Result<V
 /// moved in the world by the move's translation and turn (about the world origin, as the Move
 /// feature turns bodies), and the root component's bodies listed moved as bodies, in one step.
 fn move_placements(s: &mut Session, p: &Value, plan: crate::frames::PlacementMove) -> Result<Value> {
-    let (translate, angle) = world_move(s, p)?;
+    let transform = world_move(s, p)?;
     let spec = super::find_command("occurrence.move").ok_or_else(|| EngineError::UnknownCommand("occurrence.move".into()))?;
     let mut moved = Vec::new();
     for path in &plan.paths {
         let Some(&occurrence) = path.last() else { continue };
-        let mut q = json!({"occurrence": occurrence, "path": path, "space": "world", "translate": translate});
-        if let Some(axis) = p.get("axis") {
-            q["axis"] = axis.clone();
-        }
-        if let Some(origin) = p.get("origin") {
-            q["origin"] = origin.clone();
-        }
-        if let Some(angle) = angle {
-            q["angle"] = json!(angle);
-        }
+        let mut q = transform.clone();
+        q["occurrence"] = json!(occurrence);
+        q["path"] = json!(path);
+        q["space"] = json!("world");
         spec.run_nested(s, &q)?;
         moved.push(occurrence);
     }
@@ -2460,6 +2497,10 @@ fn move_body_feature(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(a) = &angle {
         check_expr(s, a, Kind::Angle, cmd, "angle")?;
     }
+    let rotation_steps = move_rotation_steps(p)?;
+    for step in &rotation_steps {
+        check_expr(s, &step.angle, Kind::Angle, cmd, "rotation_steps angle")?;
+    }
     let copy = bool_(p, "copy").unwrap_or(false);
     let reply = add_feature(
         s,
@@ -2467,6 +2508,7 @@ fn move_body_feature(s: &mut Session, p: &Value) -> Result<Value> {
         FeatureKind::Move {
             bodies: bodies.iter().cloned().map(BodyName).collect(),
             translate: t,
+            rotation_steps,
             rotate_axis: p.get("axis").and_then(vec3).map(Dir),
             origin: p.get("origin").map(|v| vec3(v).map(Position).ok_or_else(|| bad(cmd, "`origin` must be a point [x, y, z]"))).transpose()?,
             angle,

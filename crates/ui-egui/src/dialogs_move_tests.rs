@@ -673,6 +673,41 @@ fn editing_a_pivoted_body_move_keeps_its_angle_and_center() {
     }
 }
 
+#[test]
+fn editing_a_compound_move_preserves_the_ordered_turns() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.run("solid.box", json!({"length":20, "width":10, "height":6})).unwrap();
+    h.app.run("parameters.add", json!({"name":"tilt", "expression":"90 deg"})).unwrap();
+    let id = h
+        .app
+        .run(
+            "solid.move",
+            json!({
+                "bodies":["Body1"], "rotation_steps":[{"axis":[1.,0.,0.], "angle":"tilt"}],
+                "origin":[10,5,3], "axis":[0,0,1], "angle":"90 deg"
+            }),
+        )
+        .unwrap()["feature"]
+        .as_u64()
+        .unwrap();
+    let mut d = crate::dialogs::for_feature(&h.app, id, None).unwrap();
+    let pivot = Vec3::new(10., 5., 3.);
+    let p = params(&h.app, &d).unwrap();
+    assert_eq!(p["rotation_steps"][0]["angle"], "tilt");
+    assert!(apply_point(&transform(&h.app, &p).unwrap(), pivot + Vec3::Z).dist(pivot + Vec3::X) < 1e-6);
+    if let Kind::Move { rz, .. } = &mut d.kind {
+        *rz = "0 deg".into();
+    }
+    for (cmd, p) in crate::dialogs::apply_commands(&h.app, &d).unwrap() {
+        h.app.run(&cmd, p).unwrap();
+    }
+    let bounds = h.app.session.model.state().body("Body1").unwrap().mesh().bounds();
+    assert!((bounds.max.z - bounds.min.z - 10.).abs() < 1e-6);
+    h.app.run("parameters.change", json!({"name":"tilt", "expression":"0 deg"})).unwrap();
+    let bounds = h.app.session.model.state().body("Body1").unwrap().mesh().bounds();
+    assert!((bounds.max.z - bounds.min.z - 6.).abs() < 1e-6);
+}
+
 /// A design with a component `Part` holding a 20 mm cube at the origin, seen from above, with no
 /// dialog open. Returns the harness and the part's placement.
 fn part_harness() -> (crate::scenario::Harness, u64) {

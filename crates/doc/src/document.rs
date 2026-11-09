@@ -1933,6 +1933,9 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[walk(angle = "Angle")]
         angle: Option<Expr>,
+        /// Turns about the same pivot, in the order applied, before the final axis and angle.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rotation_steps: Vec<MoveRotation>,
         /// When set, the original bodies are kept and the transform is applied to a new copy
         /// of each instead of moving them in place.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1977,6 +1980,14 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         patch_holes: bool,
     },
+}
+
+/// One parametric turn about a Move feature's common pivot, in its component frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]
+pub struct MoveRotation {
+    pub axis: Dir,
+    #[walk(angle = "Angle")]
+    pub angle: Expr,
 }
 
 /// A fillet corner set back: the vertex at `vertex`, where every edge is rounded, has its corner

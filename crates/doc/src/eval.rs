@@ -8207,7 +8207,7 @@ fn eval_feature(
             st.bodies.push(ModelBody::traced_new(name, b, f.id));
             Ok(())
         }
-        FeatureKind::Move { bodies, translate, rotate_axis, origin, angle, copy } => {
+        FeatureKind::Move { bodies, translate, rotate_axis, origin, angle, rotation_steps, copy } => {
             let t =
                 Vec3::new(val(vals, &translate[0], Kind::Length)?, val(vals, &translate[1], Kind::Length)?, val(vals, &translate[2], Kind::Length)?);
             let ang = match angle {
@@ -8216,17 +8216,24 @@ fn eval_feature(
             };
             let axis = rotate_axis.map(Vec3::from).unwrap_or(Vec3::Z);
             let pivot = origin.map_or(Vec3::ZERO, |p| p.0);
+            let mut rotations =
+                rotation_steps.iter().map(|step| Ok((step.axis.0, val(vals, &step.angle, Kind::Angle)?))).collect::<Result<Vec<_>>>()?;
+            rotations.push((axis, ang));
+            if rotations.iter().any(|(axis, angle)| angle.abs() > 1e-12 && axis.normalized().is_none()) {
+                return Err(DocError::Invalid("invalid Move rotation axis".into()));
+            }
+            let transform = crate::move_transform(t, pivot, rotations);
             // With `copy` set, the source body is kept in place and the transform lands on a new
             // body pushed beside it instead of replacing it.
             let mut output = 0;
             for n in bodies {
                 let i = st.bodies.iter().position(|b| &b.name == n).ok_or_else(|| DocError::Unknown(format!("body `{n}`")))?;
                 let Some(mb) = st.bodies.get(i).cloned() else { continue };
-                let nb = kernel::transform(&mb.body, t, pivot, axis, ang)?;
+                let nb = kernel::transform_matrix(&mb.body, transform)?;
                 if *copy {
                     let traced = moved_copy(&mb, nb, 1);
                     let name = copy_body_name(st, f, output, &mb.name);
-                    copy_sheet(st, &mb.name, &name, &crate::rigid(t, pivot, axis, ang));
+                    copy_sheet(st, &mb.name, &name, &transform);
                     st.bodies.push(ModelBody::traced_new(name, traced, f.id));
                     output += 1;
                 } else if let Some(slot) = st.bodies.get_mut(i) {
@@ -8234,7 +8241,7 @@ fn eval_feature(
                 }
             }
             if !*copy {
-                move_constructions_with(doc, st, bodies, &crate::rigid(t, pivot, axis, ang));
+                move_constructions_with(doc, st, bodies, &transform);
             }
             Ok(())
         }

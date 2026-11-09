@@ -9588,6 +9588,7 @@ fn body_move_handles_keep_depth_and_overlapping_axes_reachable() {
 #[test]
 fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
     use crate::move_handles::MoveGrip;
+    use solidcraft_engine::view::Palette;
     use solidcraft_render::StandardView;
 
     let (adapter, mut view) = proof();
@@ -9616,15 +9617,22 @@ fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
         let mut scene = solidcraft_render::Scene::default();
         handles.draw(&mut scene, view.metrics.scale);
         let separation = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
-        for ((axis, key), color) in
-            [(Vec3::X, "rotate_x"), (Vec3::Y, "rotate_y"), (Vec3::Z, "rotate_z")].into_iter().zip(solidcraft_engine::view::Palette::DEFAULT.axes)
-        {
+        let foreground = Palette::DEFAULT.background.0;
+        assert!(scene.lines.iter().all(|line| line.on_top && [Palette::DEFAULT.edge, foreground].contains(&line.color)));
+        for (i, front) in scene.lines.iter().enumerate().filter(|(_, line)| line.color != Palette::DEFAULT.edge) {
+            assert!(
+                scene.lines[..i].iter().any(|back| back.color == Palette::DEFAULT.edge && back.points == front.points && back.width > front.width)
+            );
+        }
+        for (axis, key) in [(Vec3::X, "rotate_x"), (Vec3::Y, "rotate_y"), (Vec3::Z, "rotate_z")] {
             let start: [f64; 2] = serde_json::from_value(positions[key].clone()).unwrap();
             let tip: [f64; 2] = serde_json::from_value(positions[format!("{key}_positive")].clone()).unwrap();
             let arc = scene
                 .lines
                 .iter()
-                .find(|line| line.color == color && line.points.len() > 3 && line.points.iter().any(|p| separation(point(&view, *p), start) < 1e-6))
+                .find(|line| {
+                    line.color == foreground && line.points.len() > 3 && line.points.iter().any(|p| separation(point(&view, *p), start) < 1e-6)
+                })
                 .unwrap();
             let anchor = arc.points.iter().find(|p| separation(point(&view, **p), start) < 1e-6).unwrap();
             let radial = *anchor - pivot;
@@ -9656,7 +9664,7 @@ fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
             let head = scene
                 .lines
                 .iter()
-                .filter(|line| line.color == color)
+                .filter(|line| line.color == foreground)
                 .find_map(|line| {
                     let [left, peak, right] = line.points.as_slice() else { return None };
                     (separation(point(&view, *peak), tip) < 1e-6).then(|| (point(&view, *left), point(&view, *right)))
@@ -9679,8 +9687,21 @@ fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
 #[test]
 fn body_rotation_grips_preview_signed_angles_without_changing_translation() {
     let (adapter, mut view) = proof();
-    let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
-    let edit = adapter.begin_model(755, Some("solid.move"), None, &[Sel::Body { name }]).unwrap();
+    let source = &view.model.as_ref().unwrap().picks.bodies[0];
+    let name = source.name.clone();
+    let edit = adapter.begin_model(755, Some("solid.move"), None, &[Sel::Body { name: name.clone() }]).unwrap();
+    let pivot = edit.handle.as_ref().unwrap().point();
+    let mut corner = source.mesh.bounds().max - pivot;
+    let check_copy_corner = |model: &SceneSnapshot, offset: Vec3| {
+        let target = pivot + Vec3::X * 5. + offset;
+        assert_eq!(model.body_count, 2);
+        let copy = model.picks.bodies.iter().find(|body| body.name != name).unwrap();
+        assert!(copy.mesh.positions.iter().any(|p| p.dist(target) < 1e-6), "missing transformed corner at {target:?}");
+    };
+    let rotate = |v: Vec3, axis: Vec3, degrees: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        v * cos + axis.cross(v) * sin + axis * axis.dot(v) * (1. - cos)
+    };
     let mut params = edit.params.clone();
     params["copy"] = json!(true);
     params["translate_x"] = json!("5 mm");
@@ -9690,11 +9711,11 @@ fn body_rotation_grips_preview_signed_angles_without_changing_translation() {
     let camera = view.camera;
     let frame = view.diagnostic();
     let center = &frame["move_handles"]["center"];
-    for (axis, source, reverse, expected) in [
-        ("x", InputSource::Pencil, false, 20.),
-        ("x", InputSource::Finger, false, 40.),
-        ("y", InputSource::Indirect, true, -20.),
-        ("z", InputSource::Pencil, false, 20.),
+    for (axis, normal, source, reverse, expected) in [
+        ("x", Vec3::X, InputSource::Pencil, false, 20.),
+        ("x", Vec3::X, InputSource::Finger, false, 40.),
+        ("y", Vec3::Y, InputSource::Indirect, true, -20.),
+        ("x", Vec3::X, InputSource::Pencil, false, 20.),
     ] {
         let key = format!("rotate_{axis}");
         let grips = &view.diagnostic()["move_handles"];
@@ -9716,6 +9737,8 @@ fn body_rotation_grips_preview_signed_angles_without_changing_translation() {
         assert_eq!(current.params["copy"], true);
         let prepared = adapter.prepare_tool_with_model(work, Some(current)).unwrap();
         assert!(view.publish_tool_preview(prepared));
+        corner = rotate(corner, normal, if reverse { -20. } else { 20. });
+        check_copy_corner(&view.snapshot().unwrap().model, corner);
         let diagnostic = view.diagnostic();
         let value = &diagnostic["model_value"];
         assert_eq!(value["parameter"], "angle");
@@ -9725,6 +9748,16 @@ fn body_rotation_grips_preview_signed_angles_without_changing_translation() {
         assert_eq!(&diagnostic["move_handles"]["center"], center);
         assert_eq!(view.camera, camera);
     }
+    // Angle entry replaces just the last X turn, taking it from 20 to 55 degrees.
+    let edit = view.model_edit(755).unwrap();
+    let mut params = edit.params.clone();
+    params["angle"] = json!("47 deg + 8 deg");
+    let preview = adapter.prepare_model(&edit, params, false).unwrap();
+    view.publish_model(755, &preview).unwrap();
+    check_copy_corner(&preview.model, rotate(corner, Vec3::X, 35.));
+    let value = &view.diagnostic()["model_value"];
+    assert_eq!(value["expression"], "47 deg + 8 deg");
+    assert!((value["value"].as_f64().unwrap() - 55.).abs() < 1e-6);
     view.cancel_model();
     assert!(view.diagnostic()["model_value"].is_null());
 }
@@ -12366,6 +12399,44 @@ fn modelling_body_rotation_preserves_the_pivot_and_angle_expression_on_the_copy(
 }
 
 #[test]
+fn modelling_body_rotation_composes_world_axis_turns_and_rebuilds_their_expressions() {
+    let mut adapter = SessionAdapter::new();
+    adapter.execute("solid.box", json!({"length":18,"width":6,"height":4,"center":[34,9,7],"body_name":"Bar"})).unwrap();
+    adapter.execute("parameters.add", json!({"name":"pitch","expression":"90 deg","unit":"deg"})).unwrap();
+    let count = adapter.session.doc.features.len();
+    let mut edit = adapter.begin_model(5, Some("solid.move"), None, &[Sel::Body { name: "Bar".into() }]).unwrap();
+    edit.params["rotation_axis"] = json!("x");
+    edit.params["angle"] = json!("pitch");
+    let mut choices = edit.params.clone();
+    choices["rotation_axis"] = json!("y");
+    let edit = adapter.refresh_model(&edit, &[], Some(choices)).unwrap();
+    assert_eq!(edit.params["rotation_steps"], json!([{"axis":"x","angle":"pitch"}]));
+    assert_eq!(edit.params["angle"], "0 deg");
+    assert!(!adapter.unchanged_body_move(&edit, &edit.params));
+    let mut params = edit.params.clone();
+    params["angle"] = json!("90 deg");
+    params["translate_z"] = json!("-3 mm");
+    modelling_commit(&mut adapter, &edit, params);
+    assert_eq!(adapter.session.doc.features.len(), count + 1);
+
+    let id = adapter.session.doc.features.last().unwrap().id;
+    let inspect = adapter.begin_model(6, None, Some(id), &[]).unwrap();
+    assert_eq!(inspect.params["rotation_steps"][0]["angle"], "pitch");
+    assert!(inspect.fields.iter().any(|field| field["key"] == "rotation_steps.0.angle" && field["units"] == "deg"));
+
+    let restored = solidcraft_engine::doc::Document::from_json(&adapter.session.doc.to_json()).unwrap();
+    let mut reopened = solidcraft_engine::Session::new(restored);
+    for (pitch, size) in [("90 deg", Vec3::new(6., 4., 18.)), ("0 deg", Vec3::new(4., 6., 18.))] {
+        reopened.execute("parameters.change", &json!({"name":"pitch","expression":pitch})).unwrap();
+        let bounds = reopened.world_state().unwrap().body("Bar").unwrap().body.exact_bounds().unwrap();
+        assert!(bounds.center().dist(Vec3::new(34., 9., 4.)) < 1e-6);
+        assert!(bounds.size().dist(size) < 1e-6);
+    }
+    adapter.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(adapter.session.doc.features.len(), count);
+}
+
+#[test]
 fn modelling_body_move_uses_world_axes_on_a_rotated_component() {
     let mut adapter = SessionAdapter::new();
     adapter.execute("component.create", json!({"name":"Bracket","grounded":false})).unwrap();
@@ -12377,6 +12448,7 @@ fn modelling_body_move_uses_world_axes_on_a_rotated_component() {
     let edit = adapter.begin_model(2, Some("solid.move"), None, &[Sel::Body { name: "Foot".into() }]).unwrap();
     let mut params = edit.params.clone();
     params["translate_y"] = json!("-9 mm");
+    params["rotation_steps"] = json!([{"axis":"z","angle":"90 deg"}]);
     params["rotation_axis"] = json!("y");
     params["angle"] = json!("90 deg");
     let preview = adapter.prepare_model(&edit, params.clone(), false).unwrap();
@@ -12385,7 +12457,7 @@ fn modelling_body_move_uses_world_axes_on_a_rotated_component() {
     modelling_commit(&mut adapter, &edit, params);
     assert!(centre(&adapter).dist(target) < 1e-6);
     let world = adapter.session.world_state().unwrap();
-    assert!(world.body("Foot").unwrap().body.exact_bounds().unwrap().size().dist(Vec3::new(6., 4., 8.)) < 1e-6);
+    assert!(world.body("Foot").unwrap().body.exact_bounds().unwrap().size().dist(Vec3::new(6., 8., 4.)) < 1e-6);
     adapter.execute("edit.undo", json!({})).unwrap();
     assert!(centre(&adapter).dist(source) < 1e-6);
 }

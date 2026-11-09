@@ -5020,14 +5020,15 @@ private extension FoundationController {
         var captures: [String] = []
         var finished = false
         var translation = ""
-        var draggedAngle: Double = 0
+        var draggedAngles: [String: Double] = [:]
+        var firstTurn: PresentationJSON?
         var stage = "setup"
         func finish(_ problem: String? = nil) {
             guard !finished else { return }
             finished = true
             let report: [String: Any] = ["passed": problem == nil, "failure": problem ?? "", "stage": stage, "run_id": run,
                 "candidate": Bundle.main.object(forInfoDictionaryKey: "SolidCraftCandidate") as? String ?? "",
-                "translation_x": translation, "dragged_angle_deg": draggedAngle, "screenshots": captures, "library_project_untouched": session.currentProject == nil]
+                "translation_x": translation, "dragged_angles_deg": draggedAngles, "screenshots": captures, "library_project_untouched": session.currentProject == nil]
             do { try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys, .prettyPrinted])
                 .write(to: directory.appendingPathComponent("body-move-check.json"), options: .atomic) }
             catch { NSLog("Body move report failed: %@", String(describing: error)) }
@@ -5071,6 +5072,7 @@ private extension FoundationController {
                 popup.editor.field.sendActions(for: .editingChanged)
                 wait("Signed numeric preview", until: {
                     self.modelValue?.parameter == parameter && self.modelValue?.units == units && self.modelValue?.value == value && !popup.editor.busy
+                        && (!rotate || self.modellingInspector?.params["rotation_steps"] == firstTurn)
                 }) {
                     capture(rotate ? "angle" : "distance")
                     apply.sendActions(for: .touchUpInside)
@@ -5083,18 +5085,24 @@ private extension FoundationController {
                 }
             }
         }
-        func dragRotation(_ form: ModellingInspector) {
+        func dragRotation(_ axis: String, form: ModellingInspector, then next: @escaping () -> Void) {
             let offsets = form.params
-            session.developmentGesture(.dragRotateZ, source: .pencil) { result in
+            session.developmentGesture(.dragRotate(axis), source: .pencil) { result in
                 if case .failure(let error) = result { finish(error.description); return }
-                wait("Z rotation grip", until: {
-                    guard let angle = self.modelValue, angle.parameter == "angle", angle.units == "deg", angle.value > 0,
-                          form.params["rotation_axis"] == .string("z"), form.params["copy"] == .bool(true),
+                wait("Rotation grip " + axis, until: {
+                    guard let angle = self.modelValue, angle.parameter == "angle", angle.units == "deg", abs(angle.value - 20) < 0.01,
+                          form.params["rotation_axis"] == .string(axis), form.params["copy"] == .bool(true),
                           ["translate_x", "translate_y", "translate_z"].allSatisfy({ form.params[$0] == offsets[$0] }),
+                          form.handleEntryEnabled, !self.session.toolActivityInFlight,
                           self.canvas.displayingPreview && hittable(self.modelValueButton) else { return false }
-                    draggedAngle = angle.value
+                    if axis == "z" {
+                        guard case .array(let turns) = form.params["rotation_steps"], turns.count == 1,
+                              case .object(let turn) = turns[0], turn["axis"] == .string("x"), turn["angle"] == offsets["angle"] else { return false }
+                        firstTurn = .array(turns)
+                    }
+                    draggedAngles[axis] = angle.value
                     return true
-                }) { enterValue() }
+                }, then: next)
             }
         }
         func dragAxis(_ form: ModellingInspector) {
@@ -5107,7 +5115,9 @@ private extension FoundationController {
                     translation = x
                     return self.canvas.displayingPreview && hittable(self.modelValueButton)
                 }) {
-                    if rotate { dragRotation(form) }
+                    if rotate {
+                        dragRotation("x", form: form) { dragRotation("z", form: form) { enterValue() } }
+                    }
                     else { enterValue() }
                 }
             }
