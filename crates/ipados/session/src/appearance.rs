@@ -1,6 +1,6 @@
 //! Native sketch tokens; the shared scene builder still decides constraint state.
 use solidcraft_engine::view::Palette;
-use solidcraft_render::Rgb;
+use solidcraft_viewport::Rgb;
 
 // Emerald rather than the axes' yellow-green (60, 170, 60). Keep determined
 // curves distinct from finished sketches, which share a colour upstream.

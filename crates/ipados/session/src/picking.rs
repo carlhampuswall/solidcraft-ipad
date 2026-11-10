@@ -11,7 +11,7 @@ use solidcraft_engine::{
     Sel,
     geom::{Aabb3, Mesh, MeshIndex},
 };
-use solidcraft_render::{Camera, Mat4, Scene};
+use solidcraft_viewport::{Camera, Mat4, Scene};
 
 use crate::{AdapterError, error};
 
@@ -368,7 +368,7 @@ impl PickScene {
         let (origin, direction) = camera.ray(x, y, w, h);
         let forward = -camera.back();
         let depth = (origin - camera.eye()).dot(forward);
-        let near = camera.clip_bounds(&self.bounds).0;
+        let near = camera.clip_bounds(&solidcraft_render::view_bounds(&self.bounds)).0;
         let along = direction.dot(forward);
         if along.abs() <= 1e-12 {
             return (origin, direction);

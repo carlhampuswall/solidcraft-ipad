@@ -21,7 +21,7 @@ def write_changed(path, contents):
 
 
 def generate(repository, destination):
-    design = repository / 'assets/icons/ui/design'
+    design = repository / 'crates/look/icons/design'
     sys.path.insert(0, str(design / 'tools'))
     import icon_palette
     palette = tomllib.loads((design / 'palette.toml').read_text())
@@ -83,7 +83,7 @@ def generate(repository, destination):
 
 
 def check(repository):
-    artwork = repository / 'assets/icons/ui/design'
+    artwork = repository / 'crates/look/icons/design'
     before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in artwork.rglob('*') if p.is_file()}
     with tempfile.TemporaryDirectory(prefix='solidcraft-native-icons-') as temporary:
         output = pathlib.Path(temporary) / 'SolidCraftIcons.xcassets'

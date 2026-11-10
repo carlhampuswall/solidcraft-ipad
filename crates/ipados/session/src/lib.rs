@@ -42,7 +42,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde_json::{Value, json};
 use solidcraft_engine::{EngineError, Sel, Session, doc::Document, geom::Aabb3, view};
-use solidcraft_render::Scene;
+use solidcraft_viewport::Scene;
 
 #[derive(Debug, Serialize, thiserror::Error)]
 #[error("{message}")]
@@ -153,7 +153,14 @@ impl SessionAdapter {
         self.session.is_dirty()
     }
 
-    pub fn execute(&mut self, id: &str, params: Value) -> Result<CommandReply, AdapterError> {
+    pub fn execute(&mut self, id: &str, mut params: Value) -> Result<CommandReply, AdapterError> {
+        // The native rollback preference supplies a marker when enabled. An omitted
+        // marker is the live-edit mode, which upstream now selects with false.
+        if id == "sketch.edit"
+            && let Some(fields) = params.as_object_mut()
+        {
+            fields.entry("restore_marker").or_insert(Value::Bool(false));
+        }
         let before = (self.session.document_id.clone(), self.session.revision);
         let doc = self.session.doc.clone();
         // Native history navigation still uses the engine's marker command and
@@ -325,7 +332,7 @@ impl SessionAdapter {
         let selection = std::mem::take(&mut self.session.selection);
         let scene = view::scene_with_palette_and_guides(
             &self.session,
-            &solidcraft_render::Camera::default(),
+            &solidcraft_viewport::Camera::default(),
             None,
             view::world_curve_parts,
             &appearance::SKETCH_PALETTE,

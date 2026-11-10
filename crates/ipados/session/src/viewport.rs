@@ -10,7 +10,7 @@ use solidcraft_engine::{
     geom::{Aabb3, Mesh},
     view,
 };
-use solidcraft_render::{Camera, Mat4, Rgb, Scene, SceneLine, SceneMesh};
+use solidcraft_viewport::{Camera, Mat4, Rgb, Scene, SceneLine, SceneMesh};
 
 use crate::input::Contacts;
 use crate::{AdapterError, PickFilter, SceneSnapshot, ViewportMetrics, error};
@@ -759,7 +759,7 @@ impl Viewport {
         if bounds.is_empty() {
             return;
         }
-        self.camera.fit(&bounds);
+        self.camera.fit(&solidcraft_render::view_bounds(&bounds));
         let r = bounds.diagonal() * 0.5;
         let aspect = (self.metrics.width_points / self.metrics.height_points.max(1.0)).clamp(0.01, 1.0);
         let target_distance = if self.camera.fov > 0.0 {
@@ -774,7 +774,7 @@ impl Viewport {
 
     pub(crate) fn vp(&self) -> Mat4 {
         let bounds = self.reference_bounds();
-        self.camera.view_proj_bounds(self.metrics.width_points / self.metrics.height_points.max(1.0), &bounds)
+        self.camera.view_proj_bounds(self.metrics.width_points / self.metrics.height_points.max(1.0), &solidcraft_render::view_bounds(&bounds))
     }
 
     pub(crate) fn pick(&self, points: [f64; 2], expected: Option<u64>) -> Option<Sel> {
@@ -1363,7 +1363,7 @@ impl Viewport {
                         face_colors: Vec::new(),
                         opacity: 0.3,
                         closed: false,
-                        hatch: solidcraft_render::hatch::Hatch(0),
+                        hatch: solidcraft_viewport::hatch::Hatch(0),
                     });
                     for boundary in &profile.boundaries {
                         scene.lines.push(SceneLine { points: boundary.clone(), color, alpha: 1., width: 3. * self.metrics.scale, on_top: false });

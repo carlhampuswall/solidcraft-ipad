@@ -291,7 +291,7 @@ impl Viewport {
         self.contacts.tool_revision = self.contacts.tool_revision.saturating_add(1);
     }
 
-    pub(crate) fn projection_feedback(&self, scene: &mut solidcraft_render::Scene) {
+    pub(crate) fn projection_feedback(&self, scene: &mut solidcraft_viewport::Scene) {
         let (Some(picking), Some(model)) = (&self.projection, &self.model) else { return };
         let palette = solidcraft_engine::view::Palette::DEFAULT;
         let unit = 2. * self.camera.half_height() / self.metrics.height_points.max(1.);
@@ -312,7 +312,7 @@ impl Viewport {
                     palette.sketch
                 };
                 let mut line = |points| {
-                    scene.lines.push(solidcraft_render::SceneLine {
+                    scene.lines.push(solidcraft_viewport::SceneLine {
                         points,
                         color,
                         alpha: 1.,

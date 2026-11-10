@@ -1,33 +1,18 @@
 # Vendored third-party crates
 
 Copies of third-party crates that SolidCraft builds with local fixes, wired in with
-`[patch]` entries in the workspace `Cargo.toml`. They keep their own licence; changed lines
+`[patch.crates-io]` in the workspace `Cargo.toml`. They keep their own licence; changed lines
 are marked `SolidCraft:` in the source.
-
-## solidcore 1.0.1 (Apache-2.0, solidcore contributors / NVIDIA)
-
-Sources and README from `crates/solidcore` at
-`tangency-labs/solidcore@a445bdaac60a980b0e9d1dba3ee28eb7ada44f50`, the exact
-upstream SolidCraft pin. The original licence and NOTICE are retained. This is a
-temporary Git-source patch; the workspace's kernel revision remains unchanged.
-No C++ sources, fixtures, build products or reference tools are included.
-
-Changes:
-- `Cargo.toml` spells out the original workspace-inherited edition, licence,
-  Rust version, dependency and lints so this package can build independently.
-- `src/blend/blend_corner/mixed.rs`: call `as_mut_slice()` on the selected
-  four-element array before passing it to `nth_mut`. Rust 1.95 otherwise infers
-  the generic pair element as an unsized slice and rejects the pinned kernel
-  with E0308/E0277. The same array element is updated; geometry is unchanged.
-
-Remove this copy and the Git-source patch once the upstream pin builds on the
-project's Rust version with this coercion fixed. Compare all source files with
-the recorded revision when updating it; only the marked coercion may differ.
 
 ## egui-wgpu 0.37.0 (MIT OR Apache-2.0, Emil Ernerfeldt and contributors)
 
 Original package sources from https://github.com/emilk/egui/tree/0.37.0/crates/egui-wgpu,
 with both original licence texts retained. No images or bundled documentation are copied.
+
+The shared viewport crate `solidcraft-viewport-egui` draws through it and relies on these fixes
+(above all, the drawable acquired before paint callbacks are prepared: without it the cached
+offscreen picture is never drawn). Another workspace that uses that crate patches egui-wgpu to
+this copy the same way, with `[patch.crates-io] egui-wgpu = { path = ".../vendor/egui-wgpu" }`.
 
 SolidCraft changes:
 - `src/setup.rs`, `src/lib.rs`: let a named adapter selector defer to the normal wgpu

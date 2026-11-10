@@ -10,7 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     view.begin_update(1);
     view.install(1, engine.fixture()?);
     view.command("view.origin", &json!({"group":"axes","visible":true}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     for (appearance, color, grid) in [("light", json!(null), json!(null)), ("dark", json!([28, 28, 30]), json!([[45, 45, 47], [62, 62, 65]]))] {
         view.command("view.background", &json!({"color":color,"grid":grid}))?;
         let mut original = None;
@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("muting axes did not change the rendered image".into());
             }
             let path = format!("{prefix}-{appearance}-{style}.png");
-            std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("axis appearance PNG encoding failed")?)?;
+            std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("axis appearance PNG encoding failed")?)?;
             println!("{path}");
         }
     }

@@ -654,7 +654,7 @@ fn whole_body_feedback_references_the_original_gpu_block_without_copying_triangl
     assert_eq!(highlight.selected_blocks.len(), 1);
     assert_eq!(highlight.selected_blocks[0].block, model.blocks[0].key);
     assert_eq!(highlight.selected_blocks[0].block, 42);
-    assert_eq!(highlight.selected_blocks[0].vertices.len() * solidcraft_gpu::view::TRI_SIZE, model.blocks[0].bytes.vertices.len());
+    assert_eq!(highlight.selected_blocks[0].vertices.len() * solidcraft_viewport_gpu::view::TRI_SIZE, model.blocks[0].bytes.vertices.len());
     assert!(highlight.tris.is_empty(), "body selection must not duplicate triangle bytes");
     drop(viewport);
     assert_eq!(sc_session_destroy(id), 0);

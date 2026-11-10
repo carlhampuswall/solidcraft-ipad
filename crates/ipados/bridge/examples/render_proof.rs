@@ -3,7 +3,7 @@
 use serde_json::json;
 use solidcraft_geom::prelude::*;
 use solidcraft_ipados_session::{InputEvent, InputPhase, InputSource, SessionAdapter, Viewport, ViewportMetrics};
-use solidcraft_render::{Scene, SceneLine, SceneMesh};
+use solidcraft_viewport::{Scene, SceneLine, SceneMesh};
 use std::sync::Arc;
 
 /// Capture the native appearance override with real engine geometry. Dark RGB
@@ -14,7 +14,7 @@ fn appearance_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>>
     view.set_metrics(ViewportMetrics { width_points: 960., height_points: 640., scale: 1., origin_points: [0.; 2] })?;
     view.begin_update(1);
     view.install(1, engine.fixture()?);
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let mut light = None;
     let mut dark = None;
     for (stage, color, visible) in [
@@ -70,7 +70,7 @@ fn appearance_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>>
             return Err("Light did not restore the original rendering".into());
         }
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        let png = solidcraft_render::png(960, 640, rgba).ok_or("PNG encoding failed")?;
+        let png = solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding failed")?;
         std::fs::write(&path, png)?;
         if !dark_matches {
             return Err(format!("dark background pixels do not match native colour; inspect {path}").into());
@@ -205,7 +205,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     view.set_metrics(ViewportMetrics { width_points: 960.0, height_points: 640.0, scale: 1.0, origin_points: [0.0; 2] })?;
     view.begin_update(1);
     view.install(1, model);
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     for (generation, path) in [(1, destination.clone()), (2, destination.replace(".png", "-changed.png"))] {
         if generation == 2 {
             engine.execute("timeline.edit", json!({"feature":"Viewport post","set":{"height":"40"}}))?;
@@ -232,7 +232,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             hatch: m.hatch,
         }));
         let (rgba, stats) = capturer.rgba_with_stats(&scene, &snapshot.camera, 960, 640)?;
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG encoding failed")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding failed")?)?;
         if stats.triangles == 0 {
             return Err("GPU drew no engine geometry".into());
         }
@@ -252,7 +252,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (kind, world) in [("body", [-8.0, 0.0, 10.0]), ("face", [-8.0, 0.0, 10.0]), ("edge", [0.0, -15.0, 10.0]), ("vertex", [-20.0, -15.0, 10.0])] {
         view.command("select.filter", &json!({"filter":kind}))?;
         let snapshot = view.snapshot().ok_or("no scene")?;
-        let point = solidcraft_render::Camera::to_screen(
+        let point = solidcraft_viewport::Camera::to_screen(
             &snapshot.camera,
             solidcraft_ipados_session::WorldPoint::new(world[0], world[1], world[2]),
             960.0,
@@ -295,7 +295,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let snapshot = view.snapshot().ok_or("no scene")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
-        let png = solidcraft_render::png(960, 640, rgba).ok_or("PNG encoding failed")?;
+        let png = solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding failed")?;
         let path = destination.replace(".png", &format!("-{kind}.png"));
         std::fs::write(&path, png)?;
         println!("{kind}: {}; image: {path}", view.diagnostic());
@@ -346,7 +346,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("sphere not selected".into());
     }
     let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&sphere, &capturer, 640, 480)?;
-    let png = solidcraft_render::png(640, 480, rgba).ok_or("sphere PNG encoding")?;
+    let png = solidcraft_viewport::png(640, 480, rgba).ok_or("sphere PNG encoding")?;
     let path = destination.replace(".png", "-sphere.png");
     std::fs::write(&path, png)?;
     println!("selected smooth sphere uses model GPU vertices: {path}");
@@ -360,13 +360,13 @@ fn home_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
     view.set_metrics(ViewportMetrics { width_points: 960., height_points: 640., scale: 1., origin_points: [0.; 2] })?;
     view.begin_update(1);
     view.install(1, engine.fixture()?);
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     for (label, command) in [("fit", "view.fit"), ("home", "view.home")] {
         view.command(command, &json!({}))?;
         let snapshot = view.snapshot().ok_or("missing home frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{label}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("home PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("home PNG")?)?;
         println!("{label}: camera={:?}; {path}", snapshot.camera);
     }
     Ok(())
@@ -386,7 +386,7 @@ fn cylinder_selection_proof(destination: &str, edges: bool) -> Result<(), Box<dy
     let frame = view.snapshot().ok_or("cylinder selection frame")?;
     let back = frame.camera.back();
     let radial = solidcraft_ipados_session::WorldPoint::new(back.x, back.y, 0.).normalized().ok_or("cylinder radial direction")?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     for (stage, location) in [
         ("outer", radial * 10. + solidcraft_ipados_session::WorldPoint::Z * if edges { 20. } else { 10. }),
         ("inner", radial * -6. + solidcraft_ipados_session::WorldPoint::Z * if edges { 20. } else { 17. }),
@@ -409,7 +409,7 @@ fn cylinder_selection_proof(destination: &str, edges: bool) -> Result<(), Box<dy
         let snapshot = view.snapshot().ok_or("selected cylinder frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("cylinder selection PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("cylinder selection PNG")?)?;
         println!("{stage}: {} selected {}; {path}", view.selection().len(), if edges { "edges" } else { "faces" });
     }
     Ok(())
@@ -428,12 +428,12 @@ fn selection_taps_proof(destination: &str) -> Result<(), Box<dyn std::error::Err
     let projection = view.command("view.project", &json!({"point":[10.,10.,20.]}))?;
     let face = [projection["points"][0].as_f64().ok_or("face pick x")?, projection["points"][1].as_f64().ok_or("face pick y")?];
     let camera = view.snapshot().ok_or("selection tap frame")?.camera;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
         let frame = view.snapshot().ok_or("selection tap frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&frame, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("selection tap PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("selection tap PNG")?)?;
         println!("{stage}: {} selected; {path}", view.selection().len());
         Ok(())
     };
@@ -493,12 +493,12 @@ fn edge_selection_proof(destination: &str) -> Result<(), Box<dyn std::error::Err
     if view.diagnostic()["filter"] != "auto" {
         return Err("initial selection filter excludes edges".into());
     }
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
         let frame = view.snapshot().ok_or("edge selection frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&frame, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("edge selection PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("edge selection PNG")?)?;
         println!("{stage}: {path}");
         Ok(())
     };
@@ -589,10 +589,10 @@ fn history_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
     view.set_metrics(ViewportMetrics { width_points: 960., height_points: 640., scale: 1., origin_points: [0.; 2] })?;
     view.begin_update(1);
     view.install(1, engine.snapshot()?);
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let before = view.snapshot().ok_or("history scene unavailable")?;
     let plain = solidcraft_ipados_bridge::renderer::capture_feedback(&before, &capturer, 960, 640)?;
-    std::fs::write(destination.replace(".png", "-unselected.png"), solidcraft_render::png(960, 640, plain.clone()).ok_or("PNG")?)?;
+    std::fs::write(destination.replace(".png", "-unselected.png"), solidcraft_viewport::png(960, 640, plain.clone()).ok_or("PNG")?)?;
     for (index, name) in ["base", "post", "sketch", "fillet"].into_iter().enumerate() {
         let id = features.get(index).ok_or("missing fixture feature")?;
         view.command("select.entity", &json!({"entity":{"type":"feature","id":id},"additive":false}))?;
@@ -605,7 +605,7 @@ fn history_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
             return Err(format!("{name} feature produced no visible highlight").into());
         }
         let path = destination.replace(".png", &format!("-{name}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG")?)?;
         println!("history {name}: selected {:?}; {path}", snapshot.selected_bodies);
     }
     for (phase, timestamp, label) in [(InputPhase::Began, 1., "finger-down"), (InputPhase::Ended, 1.1, "finger-cleared")] {
@@ -625,7 +625,7 @@ fn history_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
         }
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{label}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG")?)?;
         println!("history {label}: {} selected; {path}", view.selection().len());
     }
     let snapshot = view.snapshot().ok_or("cleared history scene unavailable")?;
@@ -636,7 +636,7 @@ fn history_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
         let frame = view.snapshot().ok_or("feature editing scene unavailable")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&frame, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-edit-{label}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG")?)?;
         println!("history feature edit {label}: {path}");
         Ok(())
     };
@@ -691,12 +691,12 @@ fn extrude_edit_selection_proof(destination: &str) -> Result<(), Box<dyn std::er
     view.install(1, engine.snapshot()?);
     view.command("view.isometric", &json!({}))?;
     view.command("view.fit", &json!({}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
         let frame = view.snapshot().ok_or("extrusion source edit frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&frame, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG")?)?;
         println!("{stage}: selected {}; {:.3} mm³; {path}", view.diagnostic()["selection"], frame.model.volume_mm3);
         Ok(())
     };
@@ -791,12 +791,12 @@ fn profile_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
     view.install(1, engine.snapshot()?);
     view.command("view.isometric", &json!({}))?;
     view.command("view.fit", &json!({}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, label: &str| -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = view.snapshot().ok_or("profile frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{label}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("profile PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("profile PNG")?)?;
         println!("{label}: {path}");
         Ok(())
     };
@@ -879,12 +879,12 @@ fn projected_profile_proof(destination: &str) -> Result<(), Box<dyn std::error::
     view.install(1, engine.snapshot()?);
     view.command("view.isometric", &json!({}))?;
     view.command("view.fit", &json!({}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = view.snapshot().ok_or("projected profile frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG")?)?;
         println!("{stage}: {path}");
         Ok(())
     };
@@ -929,12 +929,12 @@ fn sketch_finish_orbit_proof(destination: &str) -> Result<(), Box<dyn std::error
     view.begin_update(2);
     view.install(2, engine.snapshot()?);
     view.command("view.fit", &json!({}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
         let frame = view.snapshot().ok_or("missing sketch orbit frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&frame, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("sketch orbit PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("sketch orbit PNG")?)?;
         println!("{stage}: {path}");
         Ok(())
     };
@@ -974,7 +974,7 @@ fn orbit_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut engine = SessionAdapter::new();
     let model = engine.proof()?;
     let pivot = model.bounds.center();
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     for (follows_viewpoint, label) in [(false, "previous"), (true, "fixed")] {
         let mut view = Viewport::default();
         view.set_metrics(ViewportMetrics { width_points: 960.0, height_points: 640.0, scale: 1.0, origin_points: [0.0; 2] })?;
@@ -987,7 +987,7 @@ fn orbit_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
             let frame = view.snapshot().ok_or("no orbit scene")?;
             let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&frame, &capturer, 960, 640)?;
             let path = destination.replace(".png", &format!("-{stage}.png"));
-            std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("orbit PNG encoding")?)?;
+            std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("orbit PNG encoding")?)?;
             println!("{stage}: {path}");
             Ok(())
         };
@@ -1066,7 +1066,7 @@ fn grid_axes_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> 
     view.set_metrics(ViewportMetrics { width_points: 960., height_points: 640., scale: 1., origin_points: [0.; 2] })?;
     view.begin_update(1);
     view.install(1, engine.snapshot()?);
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str, expected: [bool; 3]| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let diagnostic = view.diagnostic();
         if diagnostic["origin"]["visible"] != json!([false, expected[0], expected[1], expected[2], false, false, false]) {
@@ -1093,7 +1093,7 @@ fn grid_axes_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> 
         let rgba =
             capturer.rgba_highlighted(&scene, Some(solidcraft_ipados_bridge::renderer::guide_geometry(&frame.guides)), &frame.camera, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba.clone()).ok_or("grid-axis PNG encoding")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba.clone()).ok_or("grid-axis PNG encoding")?)?;
         println!("{stage}: {path}");
         Ok(rgba)
     };
@@ -1182,7 +1182,7 @@ fn origin_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
     view.set_metrics(ViewportMetrics { width_points: 960., height_points: 640., scale: 1., origin_points: [0.; 2] })?;
     view.begin_update(1);
     view.install(1, engine.snapshot()?);
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
         let frame = view.snapshot().ok_or("missing origin scene")?;
         let line = |l: &SceneLine| SceneLine { points: l.points.clone(), color: l.color, alpha: l.alpha, width: l.width, on_top: l.on_top };
@@ -1207,7 +1207,7 @@ fn origin_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
         // Exercise the production converter rather than adding fills to the model.
         let rgba =
             capturer.rgba_highlighted(&scene, Some(solidcraft_ipados_bridge::renderer::guide_geometry(&frame.guides)), &frame.camera, 960, 640)?;
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("origin PNG encoding")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("origin PNG encoding")?)?;
         println!("{stage}: {path}");
         Ok(())
     };
@@ -1299,7 +1299,7 @@ fn assembly_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
     view.begin_update(1);
     view.install(1, engine.snapshot()?);
     view.command("view.isometric", &json!({}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     assembly_capture(&mut view, &capturer, destination, "before0")?;
     let mut results = Vec::new();
     for (joint, requested, actual, angle, displacement, label) in [
@@ -1390,7 +1390,7 @@ fn project_insertion_proof(destination: &str) -> Result<(), Box<dyn std::error::
     engine.execute("occurrence.move", json!({"occurrence":created["occurrence"],"translate":[35,0,0],"capture":true}))?;
     let mut view = Viewport::default();
     view.set_metrics(ViewportMetrics { width_points: 960., height_points: 640., scale: 1., origin_points: [0.; 2] })?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     view.begin_update(1);
     view.install(1, engine.snapshot()?);
     assembly_capture(&mut view, &capturer, destination, "before")?;
@@ -1451,7 +1451,7 @@ fn assembly_centroid(engine: &mut SessionAdapter, occurrence: u64, expected: [f6
 
 fn assembly_capture(
     view: &mut Viewport,
-    capturer: &solidcraft_gpu::capture::Capturer,
+    capturer: &solidcraft_viewport_gpu::capture::Capturer,
     destination: &str,
     label: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1459,7 +1459,7 @@ fn assembly_capture(
     let snapshot = view.snapshot().ok_or("assembly frame")?;
     let (rgba, stats) = solidcraft_ipados_bridge::renderer::capture_feedback_with_stats(&snapshot, capturer, 960, 640)?;
     let path = destination.replace(".png", &format!("-{label}.png"));
-    std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("assembly PNG")?)?;
+    std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("assembly PNG")?)?;
     if stats.triangles == 0 {
         return Err("GPU drew no native assembly geometry".into());
     }
@@ -1493,11 +1493,11 @@ fn continuous_resize_proof(destination: &str) -> Result<(), Box<dyn std::error::
     view.command("view.fit", &json!({}))?;
     view.command("view.navigate", &json!({"motion":"zoom","factor":1.5}))?;
     let start = view.diagnostic()["handle_point"].as_array().ok_or("handle")?.clone();
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, label: &str| -> Result<(), Box<dyn std::error::Error>> {
         let frame = view.snapshot().ok_or("resize frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&frame, &capturer, 960, 640)?;
-        std::fs::write(destination.replace(".png", &format!("-{label}.png")), solidcraft_render::png(960, 640, rgba).ok_or("resize PNG")?)?;
+        std::fs::write(destination.replace(".png", &format!("-{label}.png")), solidcraft_viewport::png(960, 640, rgba).ok_or("resize PNG")?)?;
         println!("{label}: {:.3} mm³, contact {}", frame.model.volume_mm3, view.diagnostic()["input"]["edit"]);
         Ok(())
     };
@@ -1575,12 +1575,12 @@ fn combine_selection_proof(destination: &str) -> Result<(), Box<dyn std::error::
     view.install(1, engine.snapshot()?);
     view.command("view.isometric", &json!({}))?;
     view.command("select.filter", &json!({"filter":"face"}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = view.snapshot().ok_or("combine frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG")?)?;
         println!("{stage}: selected {:?}; {:.3} mm³; {path}", snapshot.selected_bodies, snapshot.model.volume_mm3);
         Ok(())
     };
@@ -1639,12 +1639,12 @@ fn subtract_selection_proof(destination: &str) -> Result<(), Box<dyn std::error:
     view.install(1, engine.snapshot()?);
     view.command("view.isometric", &json!({}))?;
     view.command("view.fit", &json!({}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = view.snapshot().ok_or("subtract frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG")?)?;
         println!("{stage}: {:.3} mm³; {path}", snapshot.model.volume_mm3);
         Ok(())
     };
@@ -1717,12 +1717,12 @@ fn face_extrude_proof(destination: &str, multiple: bool) -> Result<(), Box<dyn s
         selection.push(serde_json::from_value(json!({"type":"face","body":"Stock","index":face["index"],"point":face["point"]}))?);
     }
     let outward_volume = if multiple { 15_500. } else { 18_000. };
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = view.snapshot().ok_or("face extrusion frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG")?)?;
         println!("{stage}: {:.3} mm³; {path}", snapshot.model.volume_mm3);
         Ok(())
     };
@@ -1794,12 +1794,12 @@ fn thread_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
     view.install(1, original);
     view.command("view.isometric", &json!({}))?;
     view.command("view.fit", &json!({}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = view.snapshot().ok_or("thread frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("thread PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("thread PNG")?)?;
         println!("{stage}: {:.3} mm³; {path}", snapshot.model.volume_mm3);
         Ok(())
     };
@@ -1862,12 +1862,12 @@ fn modelling_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> 
     view.publish_model(71, &preview)?;
     view.command("view.isometric", &json!({}))?;
     view.command("view.fit", &json!({}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, label: &str| -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = view.snapshot().ok_or("model frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{label}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG")?)?;
         println!("{label}: {path}");
         Ok(())
     };
@@ -1946,12 +1946,12 @@ fn input_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
     view.begin_update(1);
     view.install(1, model);
     view.command("tool.set", &json!({"tool":"post_radius"}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, label: &str| -> Result<(), Box<dyn std::error::Error>> {
         let frame = view.snapshot().ok_or("no input scene")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&frame, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{label}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("input PNG encoding")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("input PNG encoding")?)?;
         println!("{label}: {:.6} mm³; {path}", frame.model.volume_mm3);
         Ok(())
     };
@@ -2076,7 +2076,7 @@ fn rectangle_dimensions_proof(destination: &str) -> Result<(), Box<dyn std::erro
     view.install(1, engine.snapshot()?);
     view.command("view.fit", &json!({}))?;
     view.command("view.navigate", &json!({"motion":"zoom","factor":0.8}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     for (stage, visible) in [("default", true), ("hidden", false), ("restored", true)] {
         view.command("tool.free_dimensions", &json!({"enabled":visible}))?;
         let annotations = view.diagnostic()["annotations"].clone();
@@ -2102,7 +2102,7 @@ fn rectangle_dimensions_proof(destination: &str) -> Result<(), Box<dyn std::erro
         let snapshot = view.snapshot().ok_or("no rectangle frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG encoding")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding")?)?;
         println!("{stage}: {annotations}; {path}");
     }
     println!(
@@ -2128,12 +2128,12 @@ fn sketch_drag_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>
     for curve in &original.sketch.curves {
         view.command("select.entity", &json!({"entity":{"type":"sketch_curve","id":curve.id,"sketch":original.id},"additive":true}))?;
     }
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, label: &str| -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = view.snapshot().ok_or("no sketch frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{label}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG encoding")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding")?)?;
         println!("{label}: {path}");
         Ok(())
     };
@@ -2194,7 +2194,7 @@ fn sketch_rotation_snap_proof(destination: &str) -> Result<(), Box<dyn std::erro
     engine.execute("sketch.line", json!({"points":[[-25,-15],[25,-15],[25,5],[10,15],[-25,15]],"closed":true,"infer":false}))?;
     let model = engine.snapshot()?;
     let plane = model.sketch_plane.ok_or("missing sketch plane")?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     for (enabled, raw, expected, label) in
         [(false, 88.0_f64, 88.0_f64, "free-88"), (true, 88., 90., "snapped-90"), (true, 43., 45., "snapped-45"), (true, -2., 0., "snapped-0")]
     {
@@ -2227,7 +2227,7 @@ fn sketch_rotation_snap_proof(destination: &str) -> Result<(), Box<dyn std::erro
         }
         let rgba = solidcraft_ipados_bridge::renderer::capture_appearance(&frame, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{label}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("rotation PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("rotation PNG")?)?;
         println!("PASS {label}: finger angle {raw}°, sketch angle {actual:.6}°; {path}");
     }
     Ok(())
@@ -2245,7 +2245,7 @@ fn constraint_dismissal_proof(destination: &str) -> Result<(), Box<dyn std::erro
     view.command("tool.constraint", &json!({"constraint":"parallel"}))?;
     view.command("select.entity", &json!({"entity":{"type":"sketch_curve","id":"first"}}))?;
     let revision = view.snapshot().ok_or("missing constraint scene")?.model.geometry_revision;
-    let capturer = solidcraft_gpu::capture::Capturer::headless_single_sample()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless_single_sample(solidcraft_gpu::env::policy()?)?;
     for stage in ["armed", "select"] {
         if stage == "select" {
             for (phase, timestamp) in [("began", 1.), ("ended", 1.1)] {
@@ -2261,7 +2261,7 @@ fn constraint_dismissal_proof(destination: &str) -> Result<(), Box<dyn std::erro
         let frame = view.snapshot().ok_or("missing constraint scene")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&frame, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("constraint PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("constraint PNG")?)?;
         std::fs::write(path.replace(".png", ".json"), serde_json::to_vec_pretty(&view.diagnostic())?)?;
         println!("PASS {stage}: {}; {path}", view.diagnostic()["input"]["tool"]);
     }
@@ -2269,7 +2269,7 @@ fn constraint_dismissal_proof(destination: &str) -> Result<(), Box<dyn std::erro
 }
 
 fn sketch_axis_order_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let capturer = solidcraft_gpu::capture::Capturer::headless_single_sample()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless_single_sample(solidcraft_gpu::env::policy()?)?;
     for plane in ["XY", "XZ", "YZ"] {
         for active in [true, false] {
             let mut engine = SessionAdapter::new();
@@ -2332,7 +2332,7 @@ fn sketch_axis_order_proof(destination: &str) -> Result<(), Box<dyn std::error::
                             if dark { "dark" } else { "light" }
                         ),
                     );
-                    std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("axis-order PNG")?)?;
+                    std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("axis-order PNG")?)?;
                     println!("PASS {path}");
                 }
             }
@@ -2361,7 +2361,7 @@ fn constrained_green_proof(destination: &str) -> Result<(), Box<dyn std::error::
     view.install(1, engine.snapshot()?);
     view.command("view.fit", &json!({}))?;
     view.command("view.origin", &json!({"group":"axes","visible":true}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless_single_sample()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless_single_sample(solidcraft_gpu::env::policy()?)?;
     for dark in [false, true] {
         for enabled in [false, true] {
             view.command(
@@ -2386,7 +2386,7 @@ fn constrained_green_proof(destination: &str) -> Result<(), Box<dyn std::error::
             }
             let stage = format!("{}-{}", if dark { "dark" } else { "light" }, if enabled { "green" } else { "legacy" });
             let path = destination.replace(".png", &format!("-{stage}.png"));
-            std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG encoding")?)?;
+            std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding")?)?;
             println!("PASS {stage}: constrained rectangle, free circle and distinct green axis; {path}");
         }
     }
@@ -2403,7 +2403,7 @@ fn dark_sketch_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>
     view.begin_update(1);
     view.install(1, engine.snapshot()?);
     view.command("view.fit", &json!({}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     for (stage, params) in [
         ("before", json!({"color":[28,28,30],"grid":[[45,45,47],[62,62,65]]})),
         ("after", json!({"color":[28,28,30],"grid":[[45,45,47],[62,62,65]],"sketch":[100,210,255]})),
@@ -2420,7 +2420,7 @@ fn dark_sketch_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>
             }
         }
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG encoding")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding")?)?;
         println!("{stage}: {path}");
     }
     Ok(())
@@ -2443,12 +2443,12 @@ fn construction_proof(destination: &str) -> Result<(), Box<dyn std::error::Error
         view.complete_tool(&work, engine.accept_tool(prepared)?);
     }
     view.command("tool.construction", &json!({"enabled":true}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
         let frame = view.snapshot().ok_or("no construction frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&frame, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG encoding")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding")?)?;
         println!("{stage}: {path}");
         Ok(())
     };
@@ -2500,12 +2500,12 @@ fn sketch_snapping_proof(destination: &str) -> Result<(), Box<dyn std::error::Er
     view.install(1, engine.snapshot()?);
     view.command("view.fit", &json!({}))?;
     view.command("tool.set", &json!({"tool":"sketch.line"}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
         let frame = view.snapshot().ok_or("no snapping frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&frame, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG encoding")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding")?)?;
         println!("{stage}: {path}");
         Ok(())
     };
@@ -2582,12 +2582,12 @@ fn sketch_points_proof(destination: &str) -> Result<(), Box<dyn std::error::Erro
         }
         Ok(())
     };
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
         let frame = view.snapshot().ok_or("no point frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&frame, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{stage}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG encoding")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding")?)?;
         println!("{stage}: {path}");
         Ok(())
     };
@@ -2653,12 +2653,12 @@ fn sketch_proof(destination: &str, centered: bool) -> Result<(), Box<dyn std::er
     view.install(2, engine.snapshot()?);
     view.command("view.fit", &json!({}))?;
     view.command("view.navigate", &json!({"motion":"zoom","factor":1.1}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, label: &str| -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = view.snapshot().ok_or("no sketch frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{label}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG encoding")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding")?)?;
         println!("{label}: {path}");
         Ok(())
     };
@@ -2740,12 +2740,12 @@ fn sketch_fillet_proof(destination: &str) -> Result<(), Box<dyn std::error::Erro
     view.command("view.fit", &json!({}))?;
     view.command("view.navigate", &json!({"motion":"zoom","factor":1.5}))?;
     view.command("tool.set", &json!({"tool":"sketch.fillet"}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, label: &str| -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = view.snapshot().ok_or("missing fillet frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{label}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG encoding")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding")?)?;
         println!("{label}: {path}");
         Ok(())
     };
@@ -2795,12 +2795,12 @@ fn sketch_offset_proof(destination: &str) -> Result<(), Box<dyn std::error::Erro
     view.command("view.fit", &json!({}))?;
     view.command("view.navigate", &json!({"motion":"zoom","factor":1.5}))?;
     view.command("tool.set", &json!({"tool":"sketch.offset"}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, label: &str| -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = view.snapshot().ok_or("missing offset frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{label}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("PNG encoding")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding")?)?;
         println!("{label}: {path}");
         Ok(())
     };
@@ -2909,7 +2909,7 @@ fn connected_edges_proof(destination: &str) -> Result<(), Box<dyn std::error::Er
     view.begin_update(1);
     view.install(1, engine.snapshot()?);
     view.command("view.fit", &json!({}))?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     for (count, label, expected) in [(1, "single", 1), (2, "connected", 5)] {
         let p = view.command("view.project", &json!({"point":[55,20,0]}))?;
         for phase in ["began", "ended"] {
@@ -2923,7 +2923,7 @@ fn connected_edges_proof(destination: &str) -> Result<(), Box<dyn std::error::Er
         let snapshot = view.snapshot().ok_or("missing selection frame")?;
         let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
         let path = destination.replace(".png", &format!("-{label}.png"));
-        std::fs::write(&path, solidcraft_render::png(960, 640, rgba).ok_or("selection PNG")?)?;
+        std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("selection PNG")?)?;
         println!("{label}: {expected} selected curves; {path}");
     }
     let selection = serde_json::to_value(view.selection())?;

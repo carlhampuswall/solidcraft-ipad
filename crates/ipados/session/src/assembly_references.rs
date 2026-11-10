@@ -87,19 +87,26 @@ fn check_x(doc: &Document, state: &ModelState, component: u64, x: &Option<XRef>,
 }
 
 fn check_origin(doc: &Document, state: &ModelState, origin: &JointOrigin) -> Result<(), String> {
-    let component = if origin.occurrence == 0 {
+    let part = origin.part();
+    let component = if part == 0 {
         0
     } else {
         doc.occurrences
             .iter()
-            .find(|occurrence| occurrence.id == origin.occurrence)
+            .find(|occurrence| occurrence.id == part)
             .map(|occurrence| occurrence.component)
-            .ok_or_else(|| format!("occurrence {} no longer exists", origin.occurrence))?
+            .ok_or_else(|| format!("occurrence {part} no longer exists"))?
     };
-    let frame = joints::resolve_origin(doc, state, origin).map_err(|failure| failure.to_string())?;
+    let mut frame = joints::resolve_origin(doc, state, origin).map_err(|failure| failure.to_string())?;
+    if !origin.inside.is_empty() {
+        // The full origin validates the placement path. Named geometry and its fallback
+        // pick are stored in the last part's coordinates.
+        frame = joints::resolve_origin(doc, state, &JointOrigin::new(part, origin.snap.clone())).map_err(|failure| failure.to_string())?;
+    }
     let centre = Vec3::new(frame[3][0], frame[3][1], frame[3][2]);
     match &origin.snap {
         Snap::Point { .. } | Snap::Frame { .. } => {}
+        Snap::Plane { x, .. } | Snap::Axis { x, .. } => check_x(doc, state, component, x, centre)?,
         Snap::FaceCenter { pick, face, x } => {
             let name = saved_name(face, "planar face")?;
             let (body, index) = exact_face(doc, state, component, name, *pick)?;

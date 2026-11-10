@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use solidcore_record::{Plane, Vec3};
 use solidcraft_engine::{geom::prelude::*, view::Palette};
-use solidcraft_render::{Camera, Mat4, Rgb, Scene, SceneLine};
+use solidcraft_viewport::{Camera, Mat4, Rgb, Scene, SceneLine};
 
 use crate::{Viewport, modelling::ModelHandle, picking::project};
 

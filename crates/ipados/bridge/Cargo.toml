@@ -27,7 +27,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-solidcraft-gpu = { workspace = true }
-solidcraft-render = { workspace = true }
+solidcraft-viewport-gpu = { workspace = true }
+solidcraft-viewport = { workspace = true }
 wgpu = { workspace = true, features = ["metal"] }
 pollster = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+solidcraft-gpu = { workspace = true }

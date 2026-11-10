@@ -1,7 +1,7 @@
 //! Native construction strokes: keep picking paths whole and dash only display geometry.
 use solidcraft_engine::geom::prelude::*;
 use solidcraft_engine::view::Palette;
-use solidcraft_render::{Scene, SceneLine};
+use solidcraft_viewport::{Scene, SceneLine};
 
 pub(crate) fn construction_stroke(line: &SceneLine) -> bool {
     // The shared scene assigns this palette entry and width to construction

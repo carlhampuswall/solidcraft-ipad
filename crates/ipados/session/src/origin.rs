@@ -11,7 +11,7 @@ use solidcraft_engine::{
     geom::{Aabb3, Mesh},
     view::Palette,
 };
-use solidcraft_render::{Rgb, Scene, SceneLine, SceneMesh};
+use solidcraft_viewport::{Rgb, Scene, SceneLine, SceneMesh};
 
 use crate::{AdapterError, Viewport, error, picking::project};
 
@@ -179,7 +179,7 @@ impl Viewport {
                 self.planar = false;
                 self.selection.clear();
                 // Origin references may lie outside a model moved far from zero.
-                self.camera.set_view(solidcraft_render::StandardView::Iso);
+                self.camera.set_view(solidcraft_viewport::StandardView::Iso);
                 self.fit_bounds(self.reference_bounds());
             }
             _ => return Ok(false),
@@ -371,7 +371,7 @@ impl Viewport {
                 face_colors: Vec::new(),
                 opacity: if color != base { 0.4 } else { 0.16 },
                 closed: false,
-                hatch: solidcraft_render::hatch::Hatch(0),
+                hatch: solidcraft_viewport::hatch::Hatch(0),
             });
             scene.lines.push(SceneLine {
                 points: points.into_iter().chain(points.first().copied()).collect(),

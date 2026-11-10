@@ -942,16 +942,16 @@ impl Viewport {
             .map(|(_, c)| Sel::SketchCurve { id: c.id.clone(), sketch: Some(snapshot.id) })
     }
 
-    pub(crate) fn sketch_feedback(&self, scene: &mut solidcraft_render::Scene) {
+    pub(crate) fn sketch_feedback(&self, scene: &mut solidcraft_viewport::Scene) {
         let Some(snapshot) = self.display_model().and_then(|m| m.sketch.as_ref()) else {
             return;
         };
         let color = solidcraft_engine::view::Palette::DEFAULT.body_selected;
         let width = 2.5 * self.metrics.scale;
-        let marker = |scene: &mut solidcraft_render::Scene, p: Vec3| {
+        let marker = |scene: &mut solidcraft_viewport::Scene, p: Vec3| {
             let size = 6.0 * 2.0 * self.camera.half_height() / self.metrics.height_points.max(1.0);
             for axis in [snapshot.plane.x, snapshot.plane.y] {
-                scene.lines.push(solidcraft_render::SceneLine {
+                scene.lines.push(solidcraft_viewport::SceneLine {
                     points: vec![p - axis * size, p + axis * size],
                     color,
                     alpha: 1.0,
@@ -978,7 +978,7 @@ impl Viewport {
             };
             for axis in [snapshot.plane.x, snapshot.plane.y] {
                 let at = snapshot.plane.to_world(point.pos);
-                scene.lines.push(solidcraft_render::SceneLine {
+                scene.lines.push(solidcraft_viewport::SceneLine {
                     points: vec![at - axis * unit * 3.5, at + axis * unit * 3.5],
                     color: point_color,
                     alpha: 1.0,
@@ -1000,7 +1000,7 @@ impl Viewport {
             if let Some(frame) = solidcraft_engine::sketch::dim_frame(&snapshot.sketch, kind) {
                 let layout = solidcraft_engine::sketch::dim_layout(&frame, text, unit, Vec2::ZERO);
                 for line in layout.lines {
-                    scene.lines.push(solidcraft_render::SceneLine {
+                    scene.lines.push(solidcraft_viewport::SceneLine {
                         points: line.into_iter().map(|p| snapshot.plane.to_world(p)).collect(),
                         color,
                         alpha: 0.8,
@@ -1011,7 +1011,7 @@ impl Viewport {
                 for (tip, direction) in layout.arrows {
                     for sign in [-1.0, 1.0] {
                         let end = tip - direction * (unit * 7.0) + direction.perp() * (unit * sign * 3.0);
-                        scene.lines.push(solidcraft_render::SceneLine {
+                        scene.lines.push(solidcraft_viewport::SceneLine {
                             points: vec![snapshot.plane.to_world(tip), snapshot.plane.to_world(end)],
                             color,
                             alpha: 0.8,
@@ -1025,7 +1025,7 @@ impl Viewport {
         for (_, _, at) in self.visible_glyphs() {
             let size = unit * 5.0;
             let points = [Vec2::new(0.0, size), Vec2::new(size, 0.0), Vec2::new(0.0, -size), Vec2::new(-size, 0.0), Vec2::new(0.0, size)];
-            scene.lines.push(solidcraft_render::SceneLine {
+            scene.lines.push(solidcraft_viewport::SceneLine {
                 points: points.into_iter().map(|p| snapshot.plane.to_world(at + p)).collect(),
                 color,
                 alpha: 1.0,
@@ -1045,7 +1045,7 @@ impl Viewport {
                 Sel::SketchCurve { id, .. } => {
                     if let Some(i) = snapshot.sketch.curve_index(id) {
                         let construction = self.construction_dashes && snapshot.sketch.curves.get(i).is_some_and(|curve| curve.construction);
-                        let line = solidcraft_render::SceneLine {
+                        let line = solidcraft_viewport::SceneLine {
                             points: snapshot.sketch.polyline(i).iter().map(|p| snapshot.plane.to_world(*p)).collect(),
                             color: if construction { solidcraft_engine::view::Palette::DEFAULT.sketch_construction } else { color },
                             alpha: 1.0,
@@ -1124,11 +1124,11 @@ impl Viewport {
             let unit = 2.0 * self.camera.half_height() / self.metrics.height_points.max(1.0);
             let index = snapshot.sketch.curve_index(curve)?;
             if let Some(side) = snapshot.rectangle_measurements.get(&index)
-                && let Some(offset) = solidcraft_engine::sketch::default_text(&frame, side.center, unit)
+                && let Some(offset) = solidcraft_engine::sketch::default_text(&frame, side.center, unit, Vec2::ZERO)
             {
                 return Some(offset + offset.normalized().unwrap_or(Vec2::Y) * (14.0 * unit));
             }
-            let offset = solidcraft_engine::sketch::default_text_offset(&frame, unit);
+            let offset = solidcraft_engine::sketch::default_text_offset(&frame, unit, Vec2::ZERO);
             // Keep the native 44-point label target clear of the edge's own
             // selection tolerance; showing a helper must not steal geometry drags.
             let text = offset + offset.normalized().unwrap_or(Vec2::Y) * (14.0 * unit);

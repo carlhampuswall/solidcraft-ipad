@@ -5,11 +5,11 @@ use solidcraft_geom::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use solidcraft_gpu::view::{
+use solidcraft_ipados_session::{NativeMeshInstance, RenderSnapshot};
+use solidcraft_viewport_gpu::view::{
     BlockBytes, BlockTris, BodySpan, DrawStats, Frame, GpuScene, GpuTarget, InstanceLook, InstancedMesh, Renderer, SceneBlock, SceneSlot, SharedTris,
     TRI_SIZE,
 };
-use solidcraft_ipados_session::{NativeMeshInstance, RenderSnapshot};
 
 /// Surface calls are serialized on the host's display worker/render lock. UIKit creates
 /// and retains the CAMetalLayer on the main thread; this boundary uses the layer
@@ -26,7 +26,7 @@ pub struct NativeRenderer {
     lost: Arc<AtomicBool>,
     error: Arc<Mutex<Option<String>>>,
     uploaded: Option<Arc<solidcraft_ipados_session::SceneSnapshot>>,
-    uploaded_sketch_color: Option<solidcraft_render::Rgb>,
+    uploaded_sketch_color: Option<solidcraft_viewport::Rgb>,
     uploaded_constrained_green: bool,
     uploaded_construction_dashes: bool,
     scene_key: u64,
@@ -59,7 +59,7 @@ impl NativeRenderer {
         .map_err(|e| format!("Metal adapter: {e}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("SolidCraft iPadOS"),
-            required_features: solidcraft_gpu::depth_features(&adapter),
+            required_features: solidcraft_viewport_gpu::depth_features(&adapter),
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         }))
@@ -75,8 +75,13 @@ impl NativeRenderer {
                 *message = Some(e.to_string());
             }
         }));
-        let target =
-            GpuTarget { format: config.format, depth: Some(solidcraft_gpu::depth_format(&device, true)), samples: 1, tess: false, oit: false };
+        let target = GpuTarget {
+            format: config.format,
+            depth: Some(solidcraft_viewport_gpu::depth_format(&device, true)),
+            samples: 1,
+            tess: false,
+            oit: false,
+        };
         let scopes = scopes(&device);
         let renderer = Renderer::new(&device, target, None);
         finish_scopes(scopes)?;
@@ -205,7 +210,7 @@ impl NativeRenderer {
         self.renderer.prepare(&self.device, &self.queue, &mut encoder, &frame);
         let background = snapshot.background.map_or(wgpu::Color::TRANSPARENT, |(top, _)| {
             let [r, g, b] =
-                if self.config.format.is_srgb() { [top.0, top.1, top.2].map(solidcraft_render::surface::srgb8_to_linear) } else { top.f() };
+                if self.config.format.is_srgb() { [top.0, top.1, top.2].map(solidcraft_viewport::surface::srgb8_to_linear) } else { top.f() };
             wgpu::Color { r, g, b, a: 1.0 }
         });
         {
@@ -221,7 +226,7 @@ impl NativeRenderer {
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &depth,
                         depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(solidcraft_gpu::view::far_depth(self.renderer.target().reversed_depth())),
+                            load: wgpu::LoadOp::Clear(solidcraft_viewport_gpu::view::far_depth(self.renderer.target().reversed_depth())),
                             store: wgpu::StoreOp::Discard,
                         }),
                         stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
@@ -273,7 +278,7 @@ impl NativeRenderer {
             outline: true,
             eye: [eye[0], eye[1], eye[2], if camera.fov > 0.0 { 1.0 } else { 0.0 }],
             ao_radius: 0.0,
-            ao_samples: solidcraft_gpu::view::AO_SAMPLES,
+            ao_samples: solidcraft_viewport_gpu::view::AO_SAMPLES,
             sky: [0.0; 4],
             ssaa: 1.0,
             hover_tint: snapshot.hover_tint,
@@ -366,8 +371,8 @@ impl NativeMeshCache {
 /// The shared sketch/guide slot draws lines and `trans` surfaces. Its opaque and
 /// glass mesh lanes are intentionally unused; route reference fills and the
 /// origin dot through its depth-tested, alpha-blended surface lane.
-pub fn guide_geometry(scene: &solidcraft_render::Scene) -> GpuScene {
-    let mut geometry = solidcraft_gpu::capture::scene_geometry(scene);
+pub fn guide_geometry(scene: &solidcraft_viewport::Scene) -> GpuScene {
+    let mut geometry = solidcraft_viewport_gpu::capture::scene_geometry(scene);
     // References precede sketch strokes at equal depth. Keep the corner triad
     // in the overlay lane and retain depth testing against solid geometry.
     geometry.guide_lines.append(&mut geometry.lines);
@@ -385,7 +390,7 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
         Some(preview) => (&preview.scene, preview.names.clone()),
         None => (&snapshot.model.scene, snapshot.model.picks.body_names()),
     };
-    let mut fallback = solidcraft_render::Scene::default();
+    let mut fallback = solidcraft_viewport::Scene::default();
     let mut fallback_names = Vec::new();
     let mut shared = Vec::new();
     // The snapshot retains every source Arc throughout this build, so pointer
@@ -415,7 +420,7 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
                 continue;
             }
         }
-        fallback.meshes.push(solidcraft_render::SceneMesh {
+        fallback.meshes.push(solidcraft_viewport::SceneMesh {
             mesh: mesh.mesh.clone(),
             color: mesh.color,
             face_colors: mesh.face_colors.clone(),
@@ -427,7 +432,7 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
     }
     // The public instancing API shares triangles. Existing world-space edges,
     // sketches and guides retain their established converter and appearance.
-    let line = |line: &solidcraft_render::SceneLine| solidcraft_render::SceneLine {
+    let line = |line: &solidcraft_viewport::SceneLine| solidcraft_viewport::SceneLine {
         points: line.points.clone(),
         color: snapshot.model_line_color(line.color),
         alpha: line.alpha,
@@ -436,7 +441,7 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
     };
     fallback.lines = source.lines.iter().filter(|line| snapshot.model_line_visible(line)).map(line).collect();
     fallback.grid = source.grid.iter().map(line).collect();
-    let mut scene = solidcraft_gpu::capture::scene_geometry(&fallback);
+    let mut scene = solidcraft_viewport_gpu::capture::scene_geometry(&fallback);
     let mut bodies = fallback_blocks(&mut scene, &fallback, &fallback_names, key)?;
     let mut groups = std::collections::BTreeMap::new();
     for (body, mesh_key, tris, rows, rgba, closed) in shared {
@@ -461,7 +466,7 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
     Ok((scene, bodies))
 }
 
-fn fallback_blocks(scene: &mut GpuScene, source: &solidcraft_render::Scene, names: &[String], key: u64) -> Result<ModelBodies, String> {
+fn fallback_blocks(scene: &mut GpuScene, source: &solidcraft_viewport::Scene, names: &[String], key: u64) -> Result<ModelBodies, String> {
     let opaque = u32::try_from(scene.tris.len() / TRI_SIZE).map_err(|_| "model exceeds GPU vertex range")?;
     let glass = u32::try_from(scene.glass.len() / TRI_SIZE).map_err(|_| "model exceeds GPU vertex range")?;
     let total = opaque.checked_add(glass).ok_or("model exceeds GPU vertex range")?;
@@ -503,7 +508,7 @@ fn fallback_blocks(scene: &mut GpuScene, source: &solidcraft_render::Scene, name
 }
 
 pub(crate) fn highlight_geometry(snapshot: &RenderSnapshot, bodies: &ModelBodies) -> GpuScene {
-    let mut highlight = solidcraft_gpu::capture::scene_geometry(&snapshot.highlight);
+    let mut highlight = solidcraft_viewport_gpu::capture::scene_geometry(&snapshot.highlight);
     // The shared highlight pass alpha-blends its triangle lane; it does not draw
     // separate glass/trans lanes. Keep translucent profile feedback in that pass.
     highlight.tris.append(&mut highlight.glass);
@@ -546,14 +551,19 @@ pub(crate) fn highlight_geometry(snapshot: &RenderSnapshot, bodies: &ModelBodies
 
 /// Offscreen proof of this adapter's exact model-block and highlight references,
 /// using the shared viewport/capture pipelines; no native surface or fallback mesh.
-pub fn capture_feedback(snapshot: &RenderSnapshot, capturer: &solidcraft_gpu::capture::Capturer, width: u32, height: u32) -> Result<Vec<u8>, String> {
+pub fn capture_feedback(
+    snapshot: &RenderSnapshot,
+    capturer: &solidcraft_viewport_gpu::capture::Capturer,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, String> {
     capture_feedback_with_stats(snapshot, capturer, width, height).map(|(rgba, _)| rgba)
 }
 
 /// The native feedback picture and its own draw counts, captured together.
 pub fn capture_feedback_with_stats(
     snapshot: &RenderSnapshot,
-    capturer: &solidcraft_gpu::capture::Capturer,
+    capturer: &solidcraft_viewport_gpu::capture::Capturer,
     width: u32,
     height: u32,
 ) -> Result<(Vec<u8>, DrawStats), String> {
@@ -569,12 +579,12 @@ pub fn capture_feedback_with_stats(
 /// Intended for an unselected scene; selection feedback is covered above.
 pub fn capture_appearance(
     snapshot: &RenderSnapshot,
-    capturer: &solidcraft_gpu::capture::Capturer,
+    capturer: &solidcraft_viewport_gpu::capture::Capturer,
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, String> {
     let (model, _) = model_geometry(snapshot, 1)?;
-    let scene = solidcraft_render::Scene {
+    let scene = solidcraft_viewport::Scene {
         background: snapshot.background,
         radius: snapshot.model.bounds.diagonal() + snapshot.camera.half_height() * 2.,
         ..Default::default()

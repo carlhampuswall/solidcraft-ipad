@@ -241,10 +241,10 @@ impl ModelHandle {
     }
     /// A nearly end-on axis has too little screen travel to resolve depth reliably.
     /// Use the same upward screen direction for the arrow and the drag in that view.
-    pub(crate) fn drag_axis(&self, camera: &solidcraft_render::Camera) -> solidcore_record::Vec3 {
+    pub(crate) fn drag_axis(&self, camera: &solidcraft_viewport::Camera) -> solidcore_record::Vec3 {
         if self.normal.cross(self.eye_direction(camera)).len() < 0.1 { camera.basis().1 } else { self.normal }
     }
-    pub(crate) fn interaction_plane(&self, camera: &solidcraft_render::Camera) -> Option<solidcore_record::Plane> {
+    pub(crate) fn interaction_plane(&self, camera: &solidcraft_viewport::Camera) -> Option<solidcore_record::Plane> {
         Some(if self.angular {
             solidcore_record::Plane { origin: self.origin, x: self.arm, y: self.normal.cross(self.arm) }
         } else {
@@ -2304,7 +2304,7 @@ impl SessionAdapter {
         model: &mut Arc<SceneSnapshot>,
     ) -> Result<Vec<String>, AdapterError> {
         use solidcraft_engine::{doc::Operation, view};
-        use solidcraft_render::{Scene, SceneMesh};
+        use solidcraft_viewport::{Scene, SceneMesh};
 
         let Some(native) = after.session.doc.feature(feature) else { return Ok(Vec::new()) };
         let FeatureKind::Extrude { operation, .. } = &native.kind else { return Ok(Vec::new()) };
@@ -2325,7 +2325,7 @@ impl SessionAdapter {
             base.execute("timeline.roll_to", &json!({"position":position}))?;
         }
         let before = base.world_state()?;
-        let before_scene = view::scene_with_guides(&base, &solidcraft_render::Camera::default(), None, view::Guides { grid: false, axes: false })?;
+        let before_scene = view::scene_with_guides(&base, &solidcraft_viewport::Camera::default(), None, view::Guides { grid: false, axes: false })?;
         let before_names: Vec<_> = before.bodies.iter().filter(|body| base.body_visible(&body.name)).map(|body| body.name.clone()).collect();
         let changed = |name: &str| match (before.body(name), result.body(name)) {
             (Some(old), Some(new)) => {
@@ -2348,7 +2348,7 @@ impl SessionAdapter {
             .scene
             .lines
             .iter()
-            .map(|line| solidcraft_render::SceneLine {
+            .map(|line| solidcraft_viewport::SceneLine {
                 points: line.points.clone(),
                 color: line.color,
                 alpha: line.alpha,
@@ -2407,7 +2407,7 @@ impl SessionAdapter {
                 bounds = bounds.union(&shape.bounds());
                 display.meshes.push(SceneMesh {
                     closed: !body.is_surface(),
-                    hatch: solidcraft_render::hatch::Hatch(0),
+                    hatch: solidcraft_viewport::hatch::Hatch(0),
                     mesh: shape,
                     color,
                     face_colors: Vec::new(),

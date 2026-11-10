@@ -24,7 +24,7 @@ fn viewport_background_follows_appearance_without_rebuilding_model_or_history() 
     let history = adapter.session.undo.len();
     assert_eq!(before.background, before.model.scene.background);
 
-    let dark = solidcraft_render::Rgb(28, 28, 30);
+    let dark = solidcraft_viewport::Rgb(28, 28, 30);
     let reply = viewport.command("view.background", &json!({"color":[28,28,30]})).unwrap();
     assert_eq!(reply["background"], json!([28, 28, 30]));
     let after = viewport.snapshot().unwrap();
@@ -42,7 +42,7 @@ fn viewport_background_follows_appearance_without_rebuilding_model_or_history() 
 
     let before_grid = viewport.snapshot().unwrap();
     let light_grid: Vec<_> = before_grid.guides.grid.iter().map(|line| line.color).collect();
-    let colors = [solidcraft_render::Rgb(45, 45, 47), solidcraft_render::Rgb(62, 62, 65)];
+    let colors = [solidcraft_viewport::Rgb(45, 45, 47), solidcraft_viewport::Rgb(62, 62, 65)];
     viewport.command("view.background", &json!({"color":[28,28,30],"grid":[[45,45,47],[62,62,65]]})).unwrap();
     let themed = viewport.snapshot().unwrap();
     assert!(!themed.guides.grid.is_empty());
@@ -121,7 +121,7 @@ fn viewport_horizontal_grid_remains_on_the_ground_at_every_orbit_angle() {
     view.begin_update(1);
     view.install(1, engine.snapshot().unwrap());
     assert_eq!(view.diagnostic()["grid"]["vertical"], false);
-    for up in [solidcraft_render::UpAxis::Z, solidcraft_render::UpAxis::Y] {
+    for up in [solidcraft_viewport::UpAxis::Z, solidcraft_viewport::UpAxis::Y] {
         view.camera.up = up;
         let normal = view.camera.from_frame(Vec3::Z);
         for fov in [0., std::f64::consts::FRAC_PI_4] {
@@ -163,7 +163,7 @@ fn viewport_vertical_grid_is_additive_optional_and_validated_atomically() {
     assert_eq!(view.diagnostic()["grid"]["vertical"], true);
     assert_eq!(view.diagnostic()["camera"], camera);
     assert!(Arc::ptr_eq(&before.model, &enabled.model));
-    let line_key = |line: &solidcraft_render::SceneLine| (line.points.clone(), line.color, line.alpha, line.width, line.on_top);
+    let line_key = |line: &solidcraft_viewport::SceneLine| (line.points.clone(), line.color, line.alpha, line.width, line.on_top);
     let enabled_lines: Vec<_> = enabled.guides.grid.iter().map(&line_key).collect();
     for ground_line in &before.guides.grid {
         assert!(enabled_lines.contains(&line_key(ground_line)), "enabling vertical must preserve every horizontal grid line");
@@ -200,13 +200,13 @@ fn viewport_integrated_axes_follow_the_visible_grid_plane_and_world_up_axis() {
     let model = view.snapshot().unwrap().model.clone();
     assert_eq!(view.diagnostic()["grid"]["integrated_axes"], true);
     for (up, standard, expected) in [
-        (solidcraft_render::UpAxis::Z, "view.isometric", [true, true, false]),
-        (solidcraft_render::UpAxis::Z, "view.top", [true, true, false]),
-        (solidcraft_render::UpAxis::Z, "view.front", [true, true, false]),
-        (solidcraft_render::UpAxis::Z, "view.right", [true, true, false]),
-        (solidcraft_render::UpAxis::Y, "view.top", [true, false, true]),
-        (solidcraft_render::UpAxis::Y, "view.front", [true, false, true]),
-        (solidcraft_render::UpAxis::Y, "view.right", [true, false, true]),
+        (solidcraft_viewport::UpAxis::Z, "view.isometric", [true, true, false]),
+        (solidcraft_viewport::UpAxis::Z, "view.top", [true, true, false]),
+        (solidcraft_viewport::UpAxis::Z, "view.front", [true, true, false]),
+        (solidcraft_viewport::UpAxis::Z, "view.right", [true, true, false]),
+        (solidcraft_viewport::UpAxis::Y, "view.top", [true, false, true]),
+        (solidcraft_viewport::UpAxis::Y, "view.front", [true, false, true]),
+        (solidcraft_viewport::UpAxis::Y, "view.right", [true, false, true]),
     ] {
         view.camera.up = up;
         view.command(standard, &json!({})).unwrap();
@@ -1371,7 +1371,7 @@ fn default_pencil_selection_picks_edges_vertices_and_faces_without_changing_filt
 
 #[test]
 fn home_is_fixed_across_model_bounds_and_navigation_while_fit_still_frames_the_model() {
-    use solidcraft_render::{Camera, StandardView, UpAxis};
+    use solidcraft_viewport::{Camera, StandardView, UpAxis};
 
     let mut expected = Camera::default();
     expected.set_view(StandardView::Iso);
@@ -1442,7 +1442,7 @@ fn fit_handles_empty_tiny_large_off_origin_and_portrait_scenes() {
             view.command("view.fit", &json!({})).unwrap();
             assert!(view.camera.is_valid());
             let b = view.model.as_ref().unwrap().bounds;
-            let clip = view.camera.clip_bounds(&b);
+            let clip = view.camera.clip_bounds(&solidcraft_render::view_bounds(&b));
             assert!(clip.0 < clip.1);
             for x in [b.min.x, b.max.x] {
                 for y in [b.min.y, b.max.y] {
@@ -2911,7 +2911,7 @@ fn ui_ownership_and_contact_capture_are_stable_until_completion() {
 
 #[test]
 fn one_finger_changes_yaw_and_pitch_without_adding_roll_from_every_view() {
-    use solidcraft_render::{Camera, StandardView, UpAxis};
+    use solidcraft_viewport::{Camera, StandardView, UpAxis};
 
     for up in [UpAxis::Z, UpAxis::Y] {
         for standard in [
@@ -2978,7 +2978,7 @@ fn one_finger_changes_yaw_and_pitch_without_adding_roll_from_every_view() {
 
 #[test]
 fn finishing_and_reopening_horizontal_sketches_keep_one_finger_orbit_upright() {
-    use solidcraft_render::{Camera, UpAxis};
+    use solidcraft_viewport::{Camera, UpAxis};
 
     for (up, plane_name, flip) in [(UpAxis::Z, "XY", false), (UpAxis::Z, "XY", true), (UpAxis::Y, "XZ", false), (UpAxis::Y, "XZ", true)] {
         for yaw in [-2.4, -std::f64::consts::FRAC_PI_4, 0.0, 1.8] {
@@ -3160,7 +3160,7 @@ fn one_finger_orbits_the_off_centre_object_without_screen_drift() {
 
 #[test]
 fn touch_orbit_preference_preserves_legacy_orbit_and_leaves_pan_and_pointer_alone() {
-    use solidcraft_render::Camera;
+    use solidcraft_viewport::Camera;
 
     for follows_viewpoint in [false, true] {
         for planar in [false, true] {
@@ -5370,7 +5370,7 @@ fn construction_dashes_preserve_colour_picking_and_screen_spacing_with_legacy_pr
 
 #[test]
 fn construction_dash_phase_crosses_tessellation_vertices_and_hostile_paths_are_bounded() {
-    use solidcraft_render::{Scene, SceneLine};
+    use solidcraft_viewport::{Scene, SceneLine};
     let mut line = SceneLine {
         points: (0..=30).map(|x| Vec3::new(f64::from(x), 0., 0.)).collect(),
         color: solidcraft_engine::view::Palette::DEFAULT.sketch_construction,
@@ -9650,7 +9650,7 @@ fn perspective_depth_drag_keeps_its_contact_plane_as_the_body_moves() {
 #[test]
 fn one_finger_orbit_keeps_each_translation_arrow_full_sized_through_its_end_on_view() {
     use solidcraft_engine::view::Palette;
-    use solidcraft_render::UpAxis;
+    use solidcraft_viewport::UpAxis;
 
     let (adapter, mut view) = proof();
     let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
@@ -9730,7 +9730,7 @@ fn one_finger_orbit_keeps_each_translation_arrow_full_sized_through_its_end_on_v
 #[test]
 fn xyz_arrows_keep_their_drawn_length_during_one_finger_orbit() {
     use solidcraft_engine::view::Palette;
-    use solidcraft_render::Scene;
+    use solidcraft_viewport::Scene;
 
     let (adapter, mut view) = proof();
     let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
@@ -9897,7 +9897,7 @@ fn side_on_arrow_ends_move_with_signed_distances_and_keep_the_readout_at_the_gra
 fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
     use crate::move_handles::MoveGrip;
     use solidcraft_engine::view::Palette;
-    use solidcraft_render::StandardView;
+    use solidcraft_viewport::StandardView;
 
     let (adapter, mut view) = proof();
     let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
@@ -9922,7 +9922,7 @@ fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
         view.changed();
         let handles = view.move_handles().unwrap();
         let positions = handles.positions();
-        let mut scene = solidcraft_render::Scene::default();
+        let mut scene = solidcraft_viewport::Scene::default();
         handles.draw(&mut scene, view.metrics.scale);
         let separation = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
         let foreground = Palette::DEFAULT.background.0;
@@ -10005,7 +10005,7 @@ fn body_rotation_arrows_follow_right_hand_turns_in_world_axis_planes() {
 #[test]
 fn isometric_move_arrows_and_plane_pads_have_separate_strokes() {
     use solidcraft_engine::{geom::prelude::*, view::Palette};
-    use solidcraft_render::{Scene, StandardView};
+    use solidcraft_viewport::{Scene, StandardView};
 
     let (adapter, mut view) = proof();
     let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
@@ -10067,7 +10067,7 @@ fn isometric_move_arrows_and_plane_pads_have_separate_strokes() {
 #[test]
 fn body_rotation_arrows_stay_anchored_in_each_octant_during_one_finger_orbit() {
     use solidcraft_engine::view::Palette;
-    use solidcraft_render::Scene;
+    use solidcraft_viewport::Scene;
 
     let (adapter, mut view) = proof();
     let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
@@ -10140,7 +10140,7 @@ fn body_rotation_arrows_stay_anchored_in_each_octant_during_one_finger_orbit() {
 #[test]
 fn edge_on_rotation_arcs_disappear_from_drawing_and_picking() {
     use solidcraft_engine::view::Palette;
-    use solidcraft_render::{Scene, StandardView};
+    use solidcraft_viewport::{Scene, StandardView};
 
     let (adapter, mut view) = proof();
     let name = view.model.as_ref().unwrap().picks.bodies[0].name.clone();
@@ -10269,7 +10269,7 @@ fn plane_grips_drag_copies_in_two_world_axes_and_preserve_the_other_expression()
             view.begin_model(edit).unwrap();
             view.publish_model(755, &preview).unwrap();
             let pivot = original + u.cross(v) * 7.;
-            view.camera.set_view(solidcraft_render::StandardView::Iso);
+            view.camera.set_view(solidcraft_viewport::StandardView::Iso);
             view.camera.fov = fov;
             view.camera.target = pivot;
             view.changed();
@@ -11774,7 +11774,7 @@ fn assembly_preview_completion_order_cancel_and_document_revision_keep_authorita
 #[test]
 fn assembly_strict_reference_checks_reject_lost_faces_ends_edges_and_x_references() {
     use solidcraft_engine::doc::joints::{Snap, XRef};
-    for kind in ["face", "circle", "edge"] {
+    for kind in ["face", "circle", "edge", "plane", "axis"] {
         let mut adapter = SessionAdapter::new();
         let base = adapter.execute("component.create", json!({"name":"Base","grounded":true})).unwrap().value["occurrence"].as_u64().unwrap();
         adapter.execute("solid.box", json!({"length":20,"width":20,"height":5})).unwrap();
@@ -11785,6 +11785,10 @@ fn assembly_strict_reference_checks_reject_lost_faces_ends_edges_and_x_reference
             json!({"occurrence":base,"face":[10,10,5],"x":{"face":[20,10,2.5]}})
         } else if kind == "edge" {
             json!({"occurrence":base,"edge":[10,0,5],"corner":[0,0,5]})
+        } else if kind == "plane" {
+            json!({"occurrence":base,"plane":"XY","x":{"face":[20,10,2.5]}})
+        } else if kind == "axis" {
+            json!({"occurrence":base,"axis":"Z","x":{"face":[20,10,2.5]}})
         } else {
             json!({"occurrence":base,"point":[0,0,0],"z":[0,0,1]})
         };
@@ -11802,6 +11806,7 @@ fn assembly_strict_reference_checks_reject_lost_faces_ends_edges_and_x_reference
         let corruptions: &[&str] = match kind {
             "face" => &["face", "x"],
             "circle" => &["face", "end"],
+            "plane" | "axis" => &["x"],
             _ => &["edge", "face", "corner"],
         };
         for role in corruptions {
@@ -11809,7 +11814,7 @@ fn assembly_strict_reference_checks_reject_lost_faces_ends_edges_and_x_reference
             let snap = if kind == "circle" { &mut joint.b.snap } else { &mut joint.a.snap };
             match (snap, *role) {
                 (Snap::FaceCenter { face, .. } | Snap::CircleCenter { face, .. }, "face") => *face = Some("missing native face".into()),
-                (Snap::FaceCenter { x, .. }, "x") => {
+                (Snap::FaceCenter { x, .. } | Snap::Plane { x, .. } | Snap::Axis { x, .. }, "x") => {
                     assert!(matches!(x, Some(XRef::Face { .. })));
                     *x = Some(XRef::Face { face: "missing x face".into(), pick: None });
                 }
@@ -12832,7 +12837,7 @@ fn connected_edge_double_taps_expand_sketch_endpoints_without_editing_or_togglin
 #[test]
 fn connected_edge_solid_groups_stay_in_the_picked_body_and_exclude_polyline_middles() {
     use solidcraft_engine::geom::{Aabb3, Mesh};
-    use solidcraft_render::{Rgb, Scene, SceneMesh};
+    use solidcraft_viewport::{Rgb, Scene, SceneMesh};
     let p = |x, y| Vec3::new(x, y, 0.);
     let mesh = Arc::new(Mesh {
         edges: vec![vec![p(0., 0.), p(5., 0.), p(10., 0.)], vec![p(10., 0.), p(10., 10.)], vec![p(5., 0.), p(5., 10.)]],
@@ -12844,7 +12849,7 @@ fn connected_edge_solid_groups_stay_in_the_picked_body_and_exclude_polyline_midd
         face_colors: Vec::new(),
         opacity: 1.,
         closed: true,
-        hatch: solidcraft_render::hatch::Hatch(0),
+        hatch: solidcraft_viewport::hatch::Hatch(0),
     };
     let scene = Scene { meshes: vec![scene_mesh(), scene_mesh()], ..Scene::default() };
     let picks = crate::picking::PickScene::new(&scene, vec!["One".into(), "Two".into()], Aabb3::default()).unwrap();

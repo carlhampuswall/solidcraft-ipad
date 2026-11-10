@@ -4,7 +4,7 @@ use solidcraft_ipados_session::{SessionAdapter, Viewport, ViewportMetrics};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let destination = std::env::args().nth(1).ok_or("usage: surface_handles OUTPUT_PREFIX")?;
-    let capturer = solidcraft_gpu::capture::Capturer::headless()?;
+    let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     for (operation, parameter) in [("fillet", "radius"), ("chamfer", "distance"), ("shell", "thickness")] {
         let mut engine = SessionAdapter::new();
         engine.execute("solid.box", json!({"length":20,"width":20,"height":20,"body_name":"Block"}))?;
@@ -45,7 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let snapshot = view.snapshot().ok_or("surface frame")?;
             let rgba = solidcraft_ipados_bridge::renderer::capture_feedback(&snapshot, &capturer, 960, 640)?;
-            std::fs::write(format!("{destination}-{operation}-{size}.png"), solidcraft_render::png(960, 640, rgba).ok_or("PNG")?)?;
+            std::fs::write(format!("{destination}-{operation}-{size}.png"), solidcraft_viewport::png(960, 640, rgba).ok_or("PNG")?)?;
             std::fs::write(format!("{destination}-{operation}-{size}.json"), serde_json::to_vec_pretty(&value)?)?;
         }
         view.cancel_model();
