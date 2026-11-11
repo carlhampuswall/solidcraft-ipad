@@ -2,7 +2,7 @@
 """Check the resolved normal-dependency boundary; feed Cargo metadata on stdin.
 
 Usage (from the repository root):
-    cargo +1.95.0 metadata --locked --format-version 1 \
+    cargo +1.98.0 metadata --locked --format-version 1 \
         --filter-platform aarch64-apple-ios | python3 crates/ipados/check-dependencies.py
 
 This is a repository validation tool, never an application dependency. Cargo's resolved

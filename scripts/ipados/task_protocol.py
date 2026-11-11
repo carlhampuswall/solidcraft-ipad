@@ -51,14 +51,14 @@ def check_plan(paths, full=False):
             "crates/ipados/", "assets/", "attribution/pending/"))
 
     if full:
-        return "full", [["cargo", "+1.95.0", "xtask", "ci"]]
+        return "full", [["cargo", "+1.98.0", "xtask", "ci"]]
     commands = []
     if any(path.endswith(".rs") for path in paths):
-        commands.append(["cargo", "+1.95.0", "fmt", "--all", "--", "--check"])
+        commands.append(["cargo", "+1.98.0", "fmt", "--all", "--", "--check"])
     if any(Path(path).name == "AGENTS.md" or path.startswith("skills/") for path in paths):
-        commands.append(["cargo", "+1.95.0", "xtask", "skills"])
+        commands.append(["cargo", "+1.98.0", "xtask", "skills"])
     if any(path.startswith(("assets/", "attribution/")) for path in paths):
-        commands += [["cargo", "+1.95.0", "xtask", name] for name in ("assets", "icons", "lists")]
+        commands += [["cargo", "+1.98.0", "xtask", name] for name in ("assets", "icons", "lists")]
     if any(path in ("scripts/ipados/task_protocol.py", "scripts/ipados/test_task_protocol.py") for path in paths):
         commands.append([sys.executable, "-I", "scripts/ipados/test_task_protocol.py"])
     rust = any(path.startswith("crates/ipados/") and not path.endswith(".md") for path in paths)
@@ -68,8 +68,8 @@ def check_plan(paths, full=False):
     if rust:
         packages = ["-p", "solidcraft-ipados-session", "-p", "solidcraft-ipados-bridge"]
         commands += [
-            ["cargo", "+1.95.0", "test", "--locked", "--profile", "ci", *packages, "--lib"],
-            ["cargo", "+1.95.0", "clippy", "--locked", *packages, "--all-targets", "--no-deps", "--", "-D", "warnings"],
+            ["cargo", "+1.98.0", "test", "--locked", "--profile", "ci", *packages, "--lib"],
+            ["cargo", "+1.98.0", "clippy", "--locked", *packages, "--all-targets", "--no-deps", "--", "-D", "warnings"],
         ]
     if native:
         commands += [["sh", "apps/solidcraft-ipados/scripts/build.sh"],

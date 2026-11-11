@@ -11313,7 +11313,15 @@ fn assembly_nested_exact_paths_use_world_axes_and_preserve_shared_definition_sem
 
 #[test]
 fn assembly_position_capture_preserves_unrelated_pending_moves_and_grounded_parts_refuse_movement() {
-    let mut adapter = SessionAdapter::new();
+    let (mut adapter, base, arm) = assembly_pair();
+    let mut origins = assembly_joint_origins(base, arm, [0.0, 0.0, 1.0]);
+    origins["type"] = json!("revolute");
+    let joint = adapter.execute("joint.create", origins).unwrap().value["joint"].as_u64().unwrap();
+    adapter.execute("joint.drive", json!({"joint":joint,"value":"15 deg"})).unwrap();
+    let initial_capture = adapter.execute("component.capture_position", json!({})).unwrap().value;
+    assert_eq!(initial_capture["joints"], json!(1));
+    let captured_joint = adapter.session.doc.assembly.joints[0].captured.clone();
+    adapter.execute("joint.drive", json!({"joint":joint,"value":"35 deg"})).unwrap();
     let (_, first) = assembly_create_component(&mut adapter, "First free", false);
     let (_, second) = assembly_create_component(&mut adapter, "Second free", false);
     for (occurrence, translation) in [(first, [10, 0, 0]), (second, [0, 20, 0])] {
@@ -11327,6 +11335,8 @@ fn assembly_position_capture_preserves_unrelated_pending_moves_and_grounded_part
     let document = adapter.session.doc.clone();
     let empty = adapter.execute("component.capture_position", json!({"occurrences":[]})).unwrap();
     assert_eq!(empty.value["captured"], json!(0));
+    assert_eq!(empty.value["joints"], json!(0));
+    assert_eq!(adapter.session.doc.assembly.joints[0].captured, captured_joint);
     assert_eq!(adapter.session.pending_moves, pending, "an explicit empty scope captures nothing");
     assert!(Arc::ptr_eq(&document, &adapter.session.doc));
     for occurrences in [json!(null), json!(first), json!(["1"]), json!([-1]), json!([first, u64::MAX]), json!(vec![first; 10_001])] {
@@ -11339,6 +11349,8 @@ fn assembly_position_capture_preserves_unrelated_pending_moves_and_grounded_part
     let captured =
         assembly_accept(&mut adapter, "component.capture_position", json!({"occurrences":[first]}), &[Sel::Occurrence { path: vec![first] }]);
     assert_eq!(captured["captured"], json!(1));
+    assert_eq!(captured["joints"], json!(0));
+    assert_eq!(adapter.session.doc.assembly.joints[0].captured, captured_joint);
     assert!(!adapter.session.pending_moves.contains_key(&first));
     assert!(adapter.session.pending_moves.contains_key(&second));
     assert!(assembly_marker(&adapter, &[first], Vec3::ZERO).dist(Vec3::new(10.0, 0.0, 0.0)) < 1e-9);
@@ -11363,6 +11375,24 @@ fn assembly_position_capture_preserves_unrelated_pending_moves_and_grounded_part
     };
     assert!(failure.message.to_ascii_lowercase().contains("grounded"));
     assert!(Arc::ptr_eq(&document, &adapter.session.doc));
+
+    let capture_all = adapter.execute("component.capture_position", json!({})).unwrap().value;
+    assert_eq!(capture_all["joints"], json!(1));
+    assert!(adapter.session.pending_moves.is_empty());
+    assert!((adapter.session.doc.assembly.joints[0].captured.as_ref().unwrap()[0] - 35.0_f64.to_radians()).abs() < 1e-12);
+    adapter.execute("joint.drive", json!({"joint":joint,"value":"55 deg"})).unwrap();
+    let revert_selected = adapter.execute("component.revert_position", json!({"occurrences":[second]})).unwrap().value;
+    assert_eq!(revert_selected["joints"], json!(0));
+    assert!((adapter.session.doc.assembly.joints[0].values[0] - 55.0_f64.to_radians()).abs() < 1e-12);
+    let revert_all = adapter.execute("component.revert_position", json!({})).unwrap().value;
+    assert_eq!(revert_all["joints"], json!(1));
+    assert!((adapter.session.doc.assembly.joints[0].values[0] - 35.0_f64.to_radians()).abs() < 1e-12);
+    adapter.execute("edit.undo", json!({})).unwrap();
+    assert!((adapter.session.doc.assembly.joints[0].values[0] - 55.0_f64.to_radians()).abs() < 1e-12);
+    adapter.execute("edit.redo", json!({})).unwrap();
+    assert!((adapter.session.doc.assembly.joints[0].values[0] - 35.0_f64.to_radians()).abs() < 1e-12);
+    let reopened = modelling_roundtrip(&adapter);
+    assert_eq!(reopened.session.doc.assembly.joints[0].captured, adapter.session.doc.assembly.joints[0].captured);
 }
 
 fn assembly_part(adapter: &mut SessionAdapter, name: &str, grounded: bool, shape: Value) -> (u64, u64) {

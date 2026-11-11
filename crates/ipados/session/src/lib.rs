@@ -61,6 +61,7 @@ impl From<EngineError> for AdapterError {
             EngineError::UnknownCommand(_) => "unknown_command",
             EngineError::Disabled(_, _) => "disabled",
             EngineError::BadParams { .. } => "bad_params",
+            EngineError::Cancelled(_) => "cancelled",
             EngineError::Internal(_, _) => "internal",
             EngineError::Other(_) | EngineError::Panel(_) => "engine",
             EngineError::Refused { .. } => "refused",

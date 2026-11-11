@@ -65,7 +65,7 @@ fn appearance_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>>
             return Err("Grid toggle did not restore the original dark rendering".into());
         }
         // Grid lines can cross the corners; check a substantial background area.
-        let dark_matches = color.is_null() || rgba.chunks_exact(4).filter(|pixel| pixel[..3] == [28, 28, 30]).count() > 960 * 640 / 4;
+        let dark_matches = color.is_null() || rgba.as_chunks::<4>().0.iter().filter(|pixel| pixel[..3] == [28, 28, 30]).count() > 960 * 640 / 4;
         if stage == "restored" && light.as_ref() != Some(&rgba) {
             return Err("Light did not restore the original rendering".into());
         }
@@ -2379,7 +2379,7 @@ fn constrained_green_proof(destination: &str) -> Result<(), Box<dyn std::error::
                 let green = if dark { [70, 225, 155] } else { [0, 125, 85] };
                 let free = if dark { [100, 210, 255] } else { [30, 90, 200] };
                 for color in [green, free, [60, 170, 60]] {
-                    if rgba.chunks_exact(4).filter(|pixel| pixel[..3] == color).count() < 20 {
+                    if rgba.as_chunks::<4>().0.iter().filter(|pixel| pixel[..3] == color).count() < 20 {
                         return Err(format!("missing constrained/free/axis colour {color:?}").into());
                     }
                 }
@@ -2414,7 +2414,7 @@ fn dark_sketch_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>
         let rgba = solidcraft_ipados_bridge::renderer::capture_appearance(&frame, &capturer, 960, 640)?;
         if stage == "after" {
             for color in [[100, 210, 255], [60, 100, 230]] {
-                if rgba.chunks_exact(4).filter(|pixel| pixel[..3] == color).count() < 20 {
+                if rgba.as_chunks::<4>().0.iter().filter(|pixel| pixel[..3] == color).count() < 20 {
                     return Err(format!("missing visible sketch/axis colour {color:?}").into());
                 }
             }
