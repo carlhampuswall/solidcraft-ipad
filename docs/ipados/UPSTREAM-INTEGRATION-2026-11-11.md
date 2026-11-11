@@ -41,7 +41,13 @@ The unsigned arm64 native build, adapter wasm checks, strict adapter Clippy
 and Rust formatting passed. Three RGBA iteration sites in the GPU proof
 example use the array chunks API required by Rust 1.98 Clippy.
 
-Local logs and the device report are stored under
-`target/upstream-20261111/`. The signed device candidate is identified in
-`device-evidence.json`. Engine tests and complete CI require a separate
+The signed application for merge `64371485c` installed on the connected
+iPad Pro. Both acceptance launches timed out in devicectl, and the retry
+produced no fresh report. Its ordinary-app relaunch also timed out.
+Physical STEP-sharing verification is blocked pending a responsive,
+unlocked device. The reservation was released. The host STEP round-trip
+and standalone STEP reader/writer tests above passed.
+
+Local logs are under `target/upstream-20261111/`. Device attempts are in
+`checks/device-initial.log` and `checks/device.log`. Engine tests and complete CI require a separate
 explicit request under [TASK-COORDINATION.md](TASK-COORDINATION.md).
