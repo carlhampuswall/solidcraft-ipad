@@ -59,15 +59,15 @@ requirements at the native boundary.
    `xcrun --sdk iphoneos --show-sdk-path`. A physical iPad and a signing team/profile
    will be needed for device deployment; distribution requires the appropriate
    Apple Developer membership. Do not run simulators unless explicitly requested.
-3. Install Rust **1.98.0**, the toolchain pinned in the root
+3. Install Rust **1.99.1**, the toolchain pinned in the root
    `rust-toolchain.toml`, including rustfmt, Clippy and the iPad/web targets.
    The manifest's minimum supported Rust version remains **1.95**.
    Select the pinned toolchain explicitly when running native checks:
 
    ```sh
-   rustup toolchain install 1.98.0 --profile minimal --component rustfmt --component clippy \
+   rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy \
      --target aarch64-apple-ios --target wasm32-unknown-unknown
-   rustup run 1.98.0 rustc --version
+   rustup run 1.99.1 rustc --version
    ```
 
    The [Rust iOS/iPadOS target documentation](https://doc.rust-lang.org/rustc/platform-support/apple-ios.html)

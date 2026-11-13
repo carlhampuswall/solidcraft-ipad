@@ -63,7 +63,7 @@ impl From<EngineError> for AdapterError {
             EngineError::BadParams { .. } => "bad_params",
             EngineError::Cancelled(_) => "cancelled",
             EngineError::Internal(_, _) => "internal",
-            EngineError::Other(_) | EngineError::Panel(_) => "engine",
+            EngineError::Other(_) | EngineError::Panel(_) | EngineError::Plugin(_) => "engine",
             EngineError::Refused { .. } => "refused",
         };
         Self { code, message: error.to_string() }

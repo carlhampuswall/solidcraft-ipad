@@ -11,7 +11,8 @@ workspace = true
 
 [dependencies]
 solidcore-record = { workspace = true }
-solidcraft-engine = { workspace = true }
+# The native host does not expose desktop plugins; their JIT runtime is not an iPad dependency.
+solidcraft-engine = { path = "../../engine", default-features = false }
 solidcraft-render = { workspace = true }
 solidcraft-viewport = { workspace = true }
 serde = { workspace = true }

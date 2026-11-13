@@ -1364,6 +1364,7 @@ impl Viewport {
                         opacity: 0.3,
                         closed: false,
                         hatch: solidcraft_viewport::hatch::Hatch(0),
+                        values: None,
                     });
                     for boundary in &profile.boundaries {
                         scene.lines.push(SceneLine { points: boundary.clone(), color, alpha: 1., width: 3. * self.metrics.scale, on_top: false });

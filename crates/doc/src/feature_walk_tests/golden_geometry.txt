@@ -131,6 +131,10 @@ coil_profile
   moves: axis[0], axis[2], base[0], base[1], base[2]
   profiles: 1 indices
   placement: coil_profile.x, coil_profile.y, coil_profile.z
+cell_grid
+  moves: anchor[0], anchor[1], anchor[2]
+  profiles: 1 indices
+  placement: cell_grid.x, cell_grid.y, cell_grid.z
 sheet_base
   profiles: 1 all
 sheet_contour
@@ -216,6 +220,7 @@ surface_trim_mutual
   moves: keep[0], keep[1], keep[2], keep_with[0][0], keep_with[0][1], keep_with[0][2], keep_with[1][0], keep_with[1][1], keep_with[1][2], plane.axis_dir[0], plane.axis_dir[1], plane.axis_origin[0], plane.axis_origin[1], plane.axis_origin[2]
 move
   moves: origin[0], origin[1], origin[2], rotate_axis[1], rotate_axis[2], rotation_steps[0].axis[0], rotation_steps[0].axis[1], rotation_steps[1].axis[0], rotation_steps[1].axis[2]
+  placement: 9, 9.5, 9.25
 import
 mesh_convert
 mesh_import

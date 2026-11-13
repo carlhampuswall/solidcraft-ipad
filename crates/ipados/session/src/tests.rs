@@ -12880,6 +12880,7 @@ fn connected_edge_solid_groups_stay_in_the_picked_body_and_exclude_polyline_midd
         opacity: 1.,
         closed: true,
         hatch: solidcraft_viewport::hatch::Hatch(0),
+        values: None,
     };
     let scene = Scene { meshes: vec![scene_mesh(), scene_mesh()], ..Scene::default() };
     let picks = crate::picking::PickScene::new(&scene, vec!["One".into(), "Two".into()], Aabb3::default()).unwrap();
@@ -12995,6 +12996,7 @@ fn modelling_body_rotation_preserves_the_pivot_and_angle_expression_on_the_copy(
 #[test]
 fn modelling_body_rotation_composes_world_axis_turns_and_rebuilds_their_expressions() {
     let mut adapter = SessionAdapter::new();
+    adapter.session.param_check = solidcraft_engine::schema::ParamCheck::Strict;
     adapter.execute("solid.box", json!({"length":18,"width":6,"height":4,"center":[34,9,7],"body_name":"Bar"})).unwrap();
     adapter.execute("parameters.add", json!({"name":"pitch","expression":"90 deg","unit":"deg"})).unwrap();
     let count = adapter.session.doc.features.len();
@@ -13054,4 +13056,29 @@ fn modelling_body_move_uses_world_axes_on_a_rotated_component() {
     assert!(world.body("Foot").unwrap().body.exact_bounds().unwrap().size().dist(Vec3::new(6., 8., 4.)) < 1e-6);
     adapter.execute("edit.undo", json!({})).unwrap();
     assert!(centre(&adapter).dist(source) < 1e-6);
+}
+
+#[test]
+fn modelling_compound_move_keeps_upstream_pivot_expressions_through_reopen() {
+    let mut adapter = SessionAdapter::new();
+    adapter.session.param_check = solidcraft_engine::schema::ParamCheck::Strict;
+    adapter.execute("parameters.add", json!({"name":"pivot","expression":"1 mm","unit":"mm"})).unwrap();
+    adapter.execute("solid.box", json!({"length":2,"width":4,"height":6,"center":[3,2,3],"body_name":"Bar"})).unwrap();
+    adapter
+        .execute(
+            "solid.move",
+            json!({
+                "bodies":["Bar"], "origin":["pivot",0,0], "translate":[0,5,0],
+                "rotation_steps":[{"axis":[1,0,0],"angle":"90 deg"}], "axis":[0,0,1],"angle":"90 deg"
+            }),
+        )
+        .unwrap();
+    let mut reopened = modelling_roundtrip(&adapter);
+    for (pivot, center) in [("1 mm", Vec3::new(4., 7., 2.)), ("4 mm", Vec3::new(7., 4., 2.))] {
+        reopened.execute("parameters.change", json!({"name":"pivot","expression":pivot})).unwrap();
+        let world = reopened.session.world_state().unwrap();
+        let bounds = world.body("Bar").unwrap().body.exact_bounds().unwrap();
+        assert!(bounds.center().dist(center) < 1e-6, "compound rotation follows its pivot expression");
+        assert!(bounds.size().dist(Vec3::new(6., 2., 4.)) < 1e-6);
+    }
 }

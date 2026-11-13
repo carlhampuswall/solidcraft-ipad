@@ -265,6 +265,7 @@ impl NativeRenderer {
             preview_bounds: None,
             moving: None,
             view_proj: snapshot.view_proj.to_f32(),
+            turned_depth: Some(snapshot.view_proj.turned_depth_f32()),
             back: camera.back().to_f32(),
             size_px: [self.size[0] as f32, self.size[1] as f32],
             clip: [0.0; 4],
@@ -404,6 +405,7 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
             && !snapshot.model.occurrences.is_empty()
             && !mesh.glass()
             && mesh.face_colors.is_empty()
+            && mesh.values.is_none()
             && rows.as_ref().is_some_and(|rows| rows.iter().flatten().all(|v| v.is_finite()));
         if eligible && let (Some(instance), Some(rows)) = (instance, rows) {
             let identity = Arc::as_ptr(&instance.mesh) as usize;
@@ -427,6 +429,7 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
             opacity: mesh.opacity,
             closed: mesh.closed,
             hatch: mesh.hatch,
+            values: mesh.values.clone(),
         });
         fallback_names.push(body.clone());
     }

@@ -372,6 +372,7 @@ impl Viewport {
                 opacity: if color != base { 0.4 } else { 0.16 },
                 closed: false,
                 hatch: solidcraft_viewport::hatch::Hatch(0),
+                values: None,
             });
             scene.lines.push(SceneLine {
                 points: points.into_iter().chain(points.first().copied()).collect(),

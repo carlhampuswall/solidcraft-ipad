@@ -283,7 +283,7 @@ impl Entry {
                 }
                 let token = self
                     .generation
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1))
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1))
                     .map_err(|_| error("revision_limit", "numeric token exhausted"))?
                     + 1;
                 (viewport.selection().to_vec(), token)
@@ -372,7 +372,7 @@ impl Entry {
                 }
                 let token = self
                     .generation
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1))
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1))
                     .map_err(|_| error("revision_limit", "modelling token exhausted"))?
                     + 1;
                 (viewport.selection().to_vec(), token)
@@ -591,7 +591,7 @@ impl Entry {
             }
             let generation = self
                 .generation
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1))
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1))
                 .map_err(|_| error("revision_limit", "request generation exhausted"))?
                 + 1;
             let selection = viewport.selection().to_vec();
@@ -846,7 +846,7 @@ pub extern "C" fn sc_surface_suspend(id: u64) -> i32 {
             // Its separate viewport publication generation is deliberately retained.
             entry
                 .generation
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1))
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1))
                 .map_err(|_| error("revision_limit", "request generation exhausted"))?;
             viewport.command("view.cancel_plane", &json!({}))?;
             viewport.cancel_numeric();

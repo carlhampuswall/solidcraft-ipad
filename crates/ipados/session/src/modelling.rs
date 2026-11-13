@@ -859,10 +859,8 @@ impl SessionAdapter {
                     edit.fields.push(field(key, key, "references", bodies.clone()));
                 }
             }
-            for key in ["target"] {
-                if edit.params.get(key).is_some() {
-                    edit.fields.push(field(key, key, "reference", bodies.clone()));
-                }
+            if edit.params.get("target").is_some() {
+                edit.fields.push(field("target", "target", "reference", bodies.clone()));
             }
             let before = context.session.world_state()?;
             if edit.params.get("profiles").is_some() && edit.params.get("sketch").is_some() {
@@ -2342,6 +2340,7 @@ impl SessionAdapter {
             face_colors: Vec::new(),
             closed: source.closed,
             hatch: source.hatch,
+            values: source.values.clone(),
         };
         let mut display = Scene { background: model.scene.background, ..Scene::default() };
         display.lines = model
@@ -2368,6 +2367,7 @@ impl SessionAdapter {
                     face_colors: source.face_colors.clone(),
                     closed: source.closed,
                     hatch: source.hatch,
+                    values: source.values.clone(),
                 });
             } else {
                 display.meshes.push(mesh(source, palette.body, 0.16));
@@ -2408,6 +2408,7 @@ impl SessionAdapter {
                 display.meshes.push(SceneMesh {
                     closed: !body.is_surface(),
                     hatch: solidcraft_viewport::hatch::Hatch(0),
+                    values: None,
                     mesh: shape,
                     color,
                     face_colors: Vec::new(),

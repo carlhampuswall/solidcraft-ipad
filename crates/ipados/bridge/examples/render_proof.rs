@@ -45,6 +45,7 @@ fn appearance_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>>
                     opacity: m.opacity,
                     closed: m.closed,
                     hatch: m.hatch,
+                    values: m.values.clone(),
                 })
                 .collect(),
             lines: snapshot.model.scene.lines.iter().chain(&snapshot.guides.lines).map(line).collect(),
@@ -230,6 +231,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             opacity: m.opacity,
             closed: m.closed,
             hatch: m.hatch,
+            values: m.values.clone(),
         }));
         let (rgba, stats) = capturer.rgba_with_stats(&scene, &snapshot.camera, 960, 640)?;
         std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding failed")?)?;
@@ -1081,6 +1083,7 @@ fn grid_axes_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> 
             opacity: m.opacity,
             closed: m.closed,
             hatch: m.hatch,
+            values: m.values.clone(),
         };
         let scene = Scene {
             background: frame.background,
@@ -1193,6 +1196,7 @@ fn origin_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
             opacity: m.opacity,
             closed: m.closed,
             hatch: m.hatch,
+            values: m.values.clone(),
         };
         let scene = Scene {
             background: frame.model.scene.background,

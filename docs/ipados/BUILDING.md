@@ -107,17 +107,17 @@ from physical Pencil and finger observations.
   its version. No global `xcode-select` change is needed.
   The workflow uses GitHub's standard `macos-15` label, listed in the
   [hosted runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
-- Rust **1.98.0**, pinned by the root `rust-toolchain.toml`, with rustfmt, Clippy,
-  `aarch64-apple-ios` and `wasm32-unknown-unknown`. Always use explicit `+1.98.0`.
+- Rust **1.99.1**, pinned by the root `rust-toolchain.toml`, with rustfmt, Clippy,
+  `aarch64-apple-ios` and `wasm32-unknown-unknown`. Always use explicit `+1.99.1`.
   The root manifest's minimum supported Rust version remains **1.95**.
 - Python 3.11+ for repository validation tooling. No runtime Python/JS dependency.
 - Adequate disk for native and cross-target artifacts; this checkout initially had
   about 16 GiB free. Full upstream CI needs substantially more than the adapter.
 
 ```sh
-rustup toolchain install 1.98.0 --profile minimal --component rustfmt --component clippy \
+rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy \
   --target aarch64-apple-ios --target wasm32-unknown-unknown
-rustup run 1.98.0 rustc --version
+rustup run 1.99.1 rustc --version
 xcode-select -p
 xcodebuild -version
 xcodebuild -showsdks
@@ -130,10 +130,10 @@ for that invocation. Do not change accounts, identities or global defaults.
 ## Repeatable checks
 
 ```sh
-cargo +1.98.0 test --locked --profile ci -p solidcraft-ipados-session -p solidcraft-ipados-bridge --lib
-cargo +1.98.0 metadata --locked --format-version 1 --filter-platform aarch64-apple-ios \
+cargo +1.99.1 test --locked --profile ci -p solidcraft-ipados-session -p solidcraft-ipados-bridge --lib
+cargo +1.99.1 metadata --locked --format-version 1 --filter-platform aarch64-apple-ios \
   | python3 crates/ipados/check-dependencies.py
-cargo +1.98.0 build --locked --profile ci --target aarch64-apple-ios -p solidcraft-ipados-bridge
+cargo +1.99.1 build --locked --profile ci --target aarch64-apple-ios -p solidcraft-ipados-bridge
 sh apps/solidcraft-ipados/scripts/build.sh
 ```
 
@@ -148,7 +148,7 @@ device script; simulator execution is outside this task.
 Host-GPU proof (macOS; does not launch the iPad app):
 
 ```sh
-cargo +1.98.0 run --locked --profile ci -p solidcraft-ipados-bridge \
+cargo +1.99.1 run --locked --profile ci -p solidcraft-ipados-bridge \
   --example render_proof -- /tmp/solidcraft-ipados-render-proof.png
 ```
 
@@ -269,7 +269,7 @@ Pencil events. On an iPad, check hover and tap on either half of each rim,
 toggle it off from the other half, and confirm the other rims stay separate.
 
 Affected Clippy (`--no-deps` for the two adapter packages),
-`cargo +1.98.0 fmt --all -- --check`, `cargo +1.98.0 xtask ci`,
+`cargo +1.99.1 fmt --all -- --check`, `cargo +1.99.1 xtask ci`,
 and applicable web-offline/desktop checks remain required upstream gates. A native
 build does not waive failures; see HANDOFF for results actually obtained.
 
@@ -382,7 +382,7 @@ The source-aware ABI and both bundled binaries must be rebuilt together.
 For local engine/GPU evidence without an iPad:
 
 ```sh
-cargo +1.98.0 run --locked --offline --profile ci -p solidcraft-ipados-bridge \
+cargo +1.99.1 run --locked --offline --profile ci -p solidcraft-ipados-bridge \
   --example render_proof -- /tmp/solidcraft-step4-input.png --input
 ```
 
@@ -399,8 +399,8 @@ launch. Do not cite this driver as physical Pencil or palm-rejection verificatio
 
 ```sh
 sh apps/solidcraft-ipados/scripts/check-workspace.sh
-cargo +1.98.0 test --locked --offline --profile ci -p solidcraft-ipados-session -p solidcraft-ipados-bridge --lib
-cargo +1.98.0 clippy --locked --offline --profile ci -p solidcraft-ipados-session -p solidcraft-ipados-bridge --all-targets --no-deps -- -D warnings
+cargo +1.99.1 test --locked --offline --profile ci -p solidcraft-ipados-session -p solidcraft-ipados-bridge --lib
+cargo +1.99.1 clippy --locked --offline --profile ci -p solidcraft-ipados-session -p solidcraft-ipados-bridge --all-targets --no-deps -- -D warnings
 sh apps/solidcraft-ipados/scripts/build.sh
 ```
 
@@ -474,7 +474,7 @@ are synthetic; separately check pointer/Pencil opening and outside dismissal.
 For reproducible Mac GPU model/feedback evidence (no UIKit or device):
 
 ```sh
-cargo +1.98.0 run --locked --offline --profile ci -p solidcraft-ipados-bridge \
+cargo +1.99.1 run --locked --offline --profile ci -p solidcraft-ipados-bridge \
   --example render_proof -- /tmp/solidcraft-step6-sketch.png --sketch
 ```
 
@@ -488,7 +488,7 @@ they are not part of these offscreen model captures.
 For direct sketch geometry movement in Select:
 
 ```sh
-cargo +1.98.0 run --locked --offline --profile ci -p solidcraft-ipados-bridge \
+cargo +1.99.1 run --locked --offline --profile ci -p solidcraft-ipados-bridge \
   --example render_proof -- /tmp/solidcraft-sketch-drag.png --sketch-drag
 ```
 
@@ -514,9 +514,9 @@ preservation. Final observed counts/gates are in HANDOFF.md.
 Mac GPU model evidence (does not launch UIKit or a device):
 
 ```sh
-cargo +1.98.0 run --locked --offline --profile ci -p solidcraft-ipados-bridge \
+cargo +1.99.1 run --locked --offline --profile ci -p solidcraft-ipados-bridge \
   --example render_proof -- /tmp/solidcraft-step7-model.png --modelling
-cargo +1.98.0 run --locked --offline --profile ci -p solidcraft-cli -- \
+cargo +1.99.1 run --locked --offline --profile ci -p solidcraft-cli -- \
   eval /tmp/solidcraft-step7-model.solidcraft
 ```
 
@@ -532,12 +532,12 @@ also verify native source-mesh instance selection and bounded triangle-cache
 reuse across changed occurrence transforms. For the two additive shared APIs:
 
 ```sh
-cargo +1.98.0 test --locked --offline --profile ci -p solidcraft-engine --lib joints -- --test-threads=1
-cargo +1.98.0 test --locked --offline --profile ci -p solidcraft-engine --lib occurrence -- --test-threads=1
-cargo +1.98.0 check --locked --offline --profile ci -p solidcraft --all-targets
-cargo +1.98.0 run --locked --offline --profile ci -p solidcraft-ipados-bridge \
+cargo +1.99.1 test --locked --offline --profile ci -p solidcraft-engine --lib joints -- --test-threads=1
+cargo +1.99.1 test --locked --offline --profile ci -p solidcraft-engine --lib occurrence -- --test-threads=1
+cargo +1.99.1 check --locked --offline --profile ci -p solidcraft --all-targets
+cargo +1.99.1 run --locked --offline --profile ci -p solidcraft-ipados-bridge \
   --example render_proof -- /tmp/solidcraft-step8-assembly.png --assemblies
-cargo +1.98.0 run --locked --offline --profile ci -p solidcraft-cli -- \
+cargo +1.99.1 run --locked --offline --profile ci -p solidcraft-cli -- \
   eval /tmp/solidcraft-step8-assembly.solidcraft
 ```
 
@@ -583,7 +583,7 @@ CAD or input-simulation behavior.
 
 ## Step 8.5 verification environment
 
-Use Rust `+1.98.0` explicitly. On this Mac, `/usr/bin/python3` is older than
+Use Rust `+1.99.1` explicitly. On this Mac, `/usr/bin/python3` is older than
 the repository's Python 3.11 requirement; `/opt/homebrew/bin/python3` is available
 and supports `tomllib`. Select it per command with
 `PATH=/opt/homebrew/bin:$PATH`, without changing global Python/Rust/Xcode settings.
@@ -595,7 +595,7 @@ a test assertion failure, and neither counts as a pass.
 
 ```sh
 PATH=/opt/homebrew/bin:$PATH CARGO_BUILD_JOBS=3 SOLIDCRAFT_TEST_JOBS=3 \
-  RUST_TEST_THREADS=3 cargo +1.98.0 xtask ci
+  RUST_TEST_THREADS=3 cargo +1.99.1 xtask ci
 sh apps/solidcraft-ipados/scripts/check-workspace.sh
 sh apps/solidcraft-ipados/scripts/build.sh
 ```
@@ -625,7 +625,7 @@ Focused adapter regressions use the `sketch_offset_` filter. The real viewport/G
 capture exercises synthetic Pencil input, outward chain preview/commit and undo/redo:
 
 ```sh
-cargo +1.98.0 run --locked --offline --profile ci -p solidcraft-ipados-bridge \
+cargo +1.99.1 run --locked --offline --profile ci -p solidcraft-ipados-bridge \
   --example render_proof -- /tmp/solidcraft-sketch-offset.png --sketch-offset
 ```
 

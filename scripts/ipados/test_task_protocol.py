@@ -154,7 +154,7 @@ class ProtocolTests(unittest.TestCase):
             self.assertIn("--check", self.cli("check", "--paths", path, ok=False).stderr)
         self.assertEqual(self.count(), 0)
         self.cli("check", "--paths", "unknown.conf", "AGENTS.md", "--check", "cargo check -p fixture")
-        self.assertEqual(self.log.read_text().splitlines(), ["+1.98.0 xtask skills", "check -p fixture"])
+        self.assertEqual(self.log.read_text().splitlines(), ["+1.99.1 xtask skills", "check -p fixture"])
 
     def test_explicit_full_checkpoints_always_run_ci(self):
         self.cli("check", "--full")
