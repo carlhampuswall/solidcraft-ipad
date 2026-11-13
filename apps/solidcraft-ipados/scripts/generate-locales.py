@@ -25,7 +25,7 @@ def extract(repository: pathlib.Path) -> dict[str, dict[str, str]]:
         for locale, messages in json.loads(source.read_text(encoding="utf-8")).items():
             catalogues.setdefault(locale, {}).update(messages)
     return {
-        locale: {key: value for key, value in messages.items() if key.startswith(("ui.ipados.", "cmd.")) or key in MODELLING_LABELS}
+        locale: {key: value for key, value in messages.items() if key.startswith(("ui.ipados.", "ui.sync.", "cmd.")) or key in MODELLING_LABELS}
         for locale, messages in catalogues.items()
     }
 

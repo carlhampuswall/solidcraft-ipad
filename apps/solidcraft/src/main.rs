@@ -20,6 +20,8 @@
 #[cfg(not(target_os = "macos"))]
 #[path = "../../../assets/icons/app/shared/source/app_icon.rs"]
 mod app_icon;
+#[cfg(target_os = "macos")]
+mod apple_sync;
 #[cfg(test)]
 mod clipboard_tests;
 mod come_forward;
@@ -87,6 +89,8 @@ fn mark(step: &str) {
 
 struct App {
     solve: SolveApp,
+    #[cfg(target_os = "macos")]
+    apple_sync: apple_sync::AppleSync,
     /// The setup still to run, a step a frame, behind the starting page (#1210).
     setup: solidcraft_ui_egui::starting::Starting<App>,
     /// The viewport's shader compile, running beside the window while the starting page shows; the
@@ -290,6 +294,13 @@ impl eframe::App for App {
         if let Some(menu) = &mut self.native_menu {
             menu.tick(&mut self.solve, ctx);
         }
+        #[cfg(target_os = "macos")]
+        {
+            if self.native_menu.as_mut().is_some_and(|menu| std::mem::take(&mut menu.sync_requested)) {
+                self.apple_sync.visible = true;
+            }
+            self.apple_sync.tick(&mut self.solve, ctx);
+        }
         self.solve.logic(ctx);
         // The file chooser that opened is not the desktop's own: the user has to be told (#10159).
         #[cfg(target_os = "linux")]
@@ -360,6 +371,8 @@ impl eframe::App for App {
             });
         }
         content_ui(&mut self.solve, ui);
+        #[cfg(target_os = "macos")]
+        self.apple_sync.ui(&mut self.solve, ui.ctx());
         // After the frame's UI, so a setting changed in it (Preferences' OK) is written now.
         let now = std::time::Instant::now();
         if self.prefs_writer.due(ui.input(|i| i.events.iter().any(changes_settings)), now)
@@ -1501,6 +1514,8 @@ fn main() -> eframe::Result {
                 // Before `app` moves: the settings as read, already on disk.
                 prefs_writer: PrefsWriter::read(app.prefs()),
                 solve: app,
+                #[cfg(target_os = "macos")]
+                apple_sync: Default::default(),
                 setup,
                 gpu_job: None,
                 starting,

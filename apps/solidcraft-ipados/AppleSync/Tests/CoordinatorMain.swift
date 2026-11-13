@@ -1,0 +1,268 @@
+import Foundation
+
+private final class TestSyncTransport: ProjectSyncTransport {
+    var onEvent: ((ProjectSyncNetwork.Event) -> Void)?
+    var queue: DispatchQueue?
+    weak var remote: TestSyncTransport?
+    var transmitted: [Data] = []
+
+    func start(pairingKey: Data, deviceID: UUID, displayName: String) throws {}
+    func connect(to peerID: UUID) {}
+    func stop() {}
+    func send(_ payload: Data, completion: @escaping (Result<Void, Error>) -> Void) {
+        transmitted.append(payload)
+        if let remote, let queue = remote.queue { queue.async { remote.onEvent?(.message(payload)) } }
+        completion(.success(()))
+    }
+    func emit(_ event: ProjectSyncNetwork.Event) { queue?.async { self.onEvent?(event) } }
+}
+
+private final class TestSyncHost {
+    let coordinator: ProjectSyncCoordinator
+    let transport = TestSyncTransport()
+    let root: URL
+    let project: UUID
+    let working: URL
+    var editable = false
+    var failures: [String] = []
+    var received: [(ProjectSyncRevision, Data)] = []
+    var dirtyPayload: Data?
+    var checkpointSucceeds = true
+    var prepareSucceeds = true
+    var withholdLoad = false
+    var loadCompletion: ((Bool) -> Void)?
+    var becameEditor: DispatchSemaphore?
+    var receivedSignal: DispatchSemaphore?
+
+    init(root: URL, deviceID: UUID, project: UUID) throws {
+        self.root = root
+        self.project = project
+        working = root.appendingPathComponent("working.solidcraft")
+        coordinator = try ProjectSyncCoordinator(root: root, deviceID: deviceID, displayName: "Test", transport: transport)
+        transport.queue = coordinator.queue
+        coordinator.onEvent = { [weak self] event in self?.event(event) }
+        coordinator.start(pairingKey: Data(repeating: 0x47, count: 32))
+        coordinator.open(projectID: project)
+    }
+
+    private func event(_ event: ProjectSyncCoordinator.Event) {
+        switch event {
+        case .accessChanged(let editable):
+            self.editable = editable
+            if editable { becameEditor?.signal() }
+        case .failed(let error): failures.append(error)
+        case .checkpoint(let completion): checkpoint(completion, allowed: checkpointSucceeds)
+        case .prepareHandoff(let completion): checkpoint(completion, allowed: prepareSucceeds)
+        case .received(let revision, let file, let completion):
+            do {
+                received.append((revision, try Data(contentsOf: file)))
+                if withholdLoad { loadCompletion = completion }
+                else { completion(true) }
+                receivedSignal?.signal()
+            } catch { failures.append(String(describing: error)); completion(false) }
+        default: break
+        }
+    }
+
+    private func checkpoint(_ completion: @escaping (Bool) -> Void, allowed: Bool) {
+        guard allowed else { completion(false); return }
+        guard let payload = dirtyPayload else { completion(true); return }
+        do {
+            try payload.write(to: working, options: .atomic)
+            dirtyPayload = nil
+            coordinator.publish(projectID: project, name: "Bracket", file: working) { result in
+                completion((try? result.get()) != nil)
+            }
+        } catch { failures.append(String(describing: error)); completion(false) }
+    }
+}
+
+@main
+struct ProjectSyncCoordinatorTests {
+    enum CheckError: Error { case failed(String) }
+    static func require(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+        if !condition() { throw CheckError.failed(message) }
+    }
+    /// Fake transports enqueue finite protocol messages, so alternating barriers
+    /// drain those exchanges without sleeping or depending on real networking.
+    private static func drain(_ hosts: TestSyncHost...) {
+        for _ in 0..<30 { for host in hosts { host.coordinator.queue.sync {} } }
+    }
+    static func frame(_ object: [String: Any]) throws -> Data {
+        var result = Data([1]); result.append(try JSONSerialization.data(withJSONObject: object)); return result
+    }
+    static func main() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("SolidCraft-CoordinatorTests-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let project = UUID()
+        guard let firstID = UUID(uuidString: "00000000-0000-0000-0000-000000000001"),
+              let secondID = UUID(uuidString: "00000000-0000-0000-0000-000000000002") else { throw CheckError.failed("Invalid test IDs") }
+        let first = try TestSyncHost(root: directory.appendingPathComponent("first"), deviceID: firstID, project: project)
+        let second = try TestSyncHost(root: directory.appendingPathComponent("second"), deviceID: secondID, project: project)
+        defer { first.coordinator.stop(); second.coordinator.stop(); drain(first, second) }
+        drain(first, second)
+        try Data("initial project".utf8).write(to: first.working, options: .atomic)
+        first.coordinator.publish(projectID: project, name: "Bracket", file: first.working)
+        drain(first, second)
+        first.transport.remote = second.transport; second.transport.remote = first.transport
+        first.transport.emit(.connected(secondID)); second.transport.emit(.connected(firstID))
+        drain(first, second)
+        try require(first.coordinator.queue.sync { first.editable }, "Deterministic editor arbitration must keep one editor")
+        try require(!second.coordinator.queue.sync { second.editable }, "Connected second device must become a viewer")
+        try require(second.coordinator.queue.sync { second.received.last?.1 == Data("initial project".utf8) }, "Catalog must load saved project")
+
+        var viewerPublishRejected = false
+        try Data("viewer must not publish".utf8).write(to: second.working, options: .atomic)
+        second.coordinator.publish(projectID: project, name: "Bracket", file: second.working) { result in
+            if case .failure = result { viewerPublishRejected = true }
+        }
+        drain(first, second)
+        try require(viewerPublishRejected, "Connected viewer must not publish a revision")
+
+        // A failed checkpoint must keep the existing editor and allow a later
+        // handoff attempt after the source can save again.
+        first.coordinator.queue.sync { first.prepareSucceeds = false }
+        second.coordinator.requestEditing()
+        drain(first, second)
+        try require(first.coordinator.queue.sync { first.editable } && !second.coordinator.queue.sync { second.editable }, "Failed handoff checkpoint must preserve the existing editor")
+        first.coordinator.queue.sync { first.prepareSucceeds = true }
+
+        // Handoff flushes the final edit before granting. Delayed host loading
+        // must keep the destination read-only even after it receives the grant.
+        let received = DispatchSemaphore(value: 0)
+        second.coordinator.queue.sync { second.withholdLoad = true; second.receivedSignal = received }
+        first.coordinator.queue.sync { first.dirtyPayload = Data("final edit before handoff".utf8) }
+        second.coordinator.requestEditing()
+        try require(received.wait(timeout: .now() + 3) == .success, "Final checkpoint must reach destination")
+        drain(first, second)
+        try require(!first.coordinator.queue.sync { first.editable }, "Source must revoke editing before destination grant")
+        try require(!second.coordinator.queue.sync { second.editable }, "Destination must await model reload acknowledgement")
+        let granted = DispatchSemaphore(value: 0)
+        second.coordinator.queue.sync {
+            second.becameEditor = granted
+            second.withholdLoad = false
+            second.receivedSignal = nil
+            second.loadCompletion?(true); second.loadCompletion = nil
+        }
+        try require(granted.wait(timeout: .now() + 3) == .success, "Reload acknowledgement must complete handoff")
+        drain(first, second)
+        try require(second.coordinator.queue.sync { second.received.last?.1 == Data("final edit before handoff".utf8) }, "Final edit must survive handoff")
+        try require(!first.coordinator.queue.sync { first.editable } && second.coordinator.queue.sync { second.editable }, "Handoff must leave exactly one active editor")
+
+        // Unexpected or malformed control messages cannot grant editing.
+        first.transport.emit(.message(try frame(["version": 1, "kind": "grant", "project": project.uuidString,
+            "request": UUID().uuidString, "revision": UUID().uuidString, "editor": firstID.uuidString])))
+        first.transport.emit(.message(Data([1, 255])))
+        drain(first, second)
+        try require(!first.coordinator.queue.sync { first.editable }, "Unsolicited grant must never unlock viewer")
+        try require(first.coordinator.queue.sync { first.failures.count >= 2 }, "Malformed protocol input must report errors")
+
+        // Network loss never silently promotes a viewer. Explicit offline work
+        // is allowed and must remain an opt-in action.
+        first.transport.remote = nil; second.transport.remote = nil
+        first.transport.emit(.disconnected); second.transport.emit(.disconnected)
+        drain(first, second)
+        try require(!first.coordinator.queue.sync { first.editable }, "Disconnected viewer must remain read-only")
+        first.coordinator.setOfflineEditing()
+        drain(first, second)
+        try require(first.coordinator.queue.sync { first.editable }, "Explicit offline editing should unlock local work")
+        let reopened = try TestSyncHost(root: second.root, deviceID: secondID, project: project)
+        defer { reopened.coordinator.stop(); drain(reopened) }
+        drain(reopened)
+        try require(reopened.coordinator.queue.sync { reopened.editable }, "Last editor may reopen its own project")
+        // Two fast snapshots must be applied in order, with at most one host
+        // reload outstanding. A late callback after stop cannot restart work.
+        let queued = try TestSyncHost(root: directory.appendingPathComponent("queued"), deviceID: UUID(), project: project)
+        defer { queued.coordinator.stop(); drain(queued) }
+        let archiveStore = try ProjectSyncStore(root: directory.appendingPathComponent("queued-source"))
+        let queuedFirst = try archiveStore.publish(projectID: project, name: "Bracket", payload: Data("queued one".utf8))
+        let queuedSecond = try archiveStore.publish(projectID: project, name: "Bracket", payload: Data("queued two".utf8))
+        let queuedSignal = DispatchSemaphore(value: 0)
+        queued.coordinator.queue.sync { queued.withholdLoad = true; queued.receivedSignal = queuedSignal }
+        var queuedFirstFrame = Data([2]); queuedFirstFrame.append(try archiveStore.archive(revisionID: queuedFirst.id, projectID: project))
+        var queuedSecondFrame = Data([2]); queuedSecondFrame.append(try archiveStore.archive(revisionID: queuedSecond.id, projectID: project))
+        queued.transport.emit(.message(queuedFirstFrame)); queued.transport.emit(.message(queuedSecondFrame))
+        try require(queuedSignal.wait(timeout: .now() + 3) == .success, "First queued snapshot must start loading")
+        drain(queued)
+        try require(queued.coordinator.queue.sync { queued.received.count == 1 }, "Only one model reload may be outstanding")
+        queued.coordinator.queue.sync { queued.loadCompletion?(true); queued.loadCompletion = nil }
+        try require(queuedSignal.wait(timeout: .now() + 3) == .success, "Acknowledgement must advance queued snapshot")
+        drain(queued)
+        try require(queued.coordinator.queue.sync { queued.received.map { $0.1 } == [Data("queued one".utf8), Data("queued two".utf8)] }, "Queued snapshots must load in causal order")
+        queued.coordinator.stop(); drain(queued)
+        queued.coordinator.queue.sync { queued.loadCompletion?(true); queued.loadCompletion = nil }
+        queued.transport.emit(.message(queuedFirstFrame)); drain(queued)
+        try require(queued.coordinator.queue.sync { queued.received.count == 2 }, "Stopped coordinator must ignore queued callbacks and messages")
+        // A process exit after head ingestion but before model acceptance must
+        // not make stale working bytes a child of the unaccepted revision.
+        let interrupted = try TestSyncHost(root: queued.root, deviceID: UUID(), project: project)
+        defer { interrupted.coordinator.stop(); drain(interrupted) }
+        drain(interrupted)
+        interrupted.coordinator.setOfflineEditing(); drain(interrupted)
+        try require(!interrupted.coordinator.queue.sync { interrupted.editable }, "Interrupted reload must remain blocked across restart")
+        let rejected = DispatchSemaphore(value: 0)
+        try Data("stale local bytes".utf8).write(to: interrupted.working)
+        interrupted.coordinator.publish(projectID: project, name: "Bracket", file: interrupted.working) { result in
+            if case .failure = result { rejected.signal() }
+        }
+        try require(rejected.wait(timeout: .now() + 3) == .success, "Stale working bytes must not be republished after interrupted reload")
+        interrupted.coordinator.restore(revisionID: queuedSecond.id, projectID: project); drain(interrupted)
+        interrupted.coordinator.setOfflineEditing(); drain(interrupted)
+        try require(interrupted.coordinator.queue.sync { interrupted.editable }, "Accepted recovery should permit explicit offline editing")
+        let recoveredHead = try ProjectSyncStore(root: queued.root).head(projectID: project)?.id
+        interrupted.coordinator.backupIfMissing(projectID: project, name: "Bracket", file: interrupted.working); drain(interrupted)
+        let afterBackup = try ProjectSyncStore(root: queued.root).head(projectID: project)?.id
+        try require(afterBackup == recoveredHead, "Library backup scan must not republish an older working file")
+        let checkedStale = DispatchSemaphore(value: 0)
+        interrupted.coordinator.open(projectID: project, expectedPayloadHash: ProjectSyncStore.digest(Data("stale local bytes".utf8))) { accepted in
+            if !accepted { checkedStale.signal() }
+        }
+        try require(checkedStale.wait(timeout: .now() + 3) == .success, "Reopening a registered stale file must require choosing a current synced copy")
+        let checkedCurrent = DispatchSemaphore(value: 0)
+        interrupted.coordinator.open(projectID: project, expectedPayloadHash: queuedSecond.payloadHash) { accepted in
+            if accepted { checkedCurrent.signal() }
+        }
+        try require(checkedCurrent.wait(timeout: .now() + 3) == .success, "Current saved payload may reattach normally")
+        // Re-pairing reuses the Mac coordinator. Stopping during a cloud reload
+        // must not leave its cloud worker permanently marked busy after restart.
+        let cloudProject = UUID()
+        let cloudHost = try TestSyncHost(root: directory.appendingPathComponent("cloud-host"), deviceID: UUID(), project: cloudProject)
+        defer { cloudHost.coordinator.stop(); drain(cloudHost) }
+        let cloudSource = try ProjectSyncStore(root: directory.appendingPathComponent("cloud-source"))
+        let cloudFolder = directory.appendingPathComponent("cloud-folder")
+        let firstCloud = try cloudSource.publish(projectID: cloudProject, name: "Cloud part", payload: Data("cloud first".utf8))
+        guard let firstCloudFile = try cloudSource.archiveURLs().first(where: { $0.deletingPathExtension().lastPathComponent == firstCloud.id.uuidString }) else { throw CheckError.failed("Missing first cloud archive") }
+        try ProjectSyncStore.copyCloudArchive(from: firstCloudFile, to: cloudFolder)
+        let cloudSignal = DispatchSemaphore(value: 0)
+        cloudHost.coordinator.queue.sync { cloudHost.withholdLoad = true; cloudHost.receivedSignal = cloudSignal }
+        cloudHost.coordinator.setCloudDirectory(cloudFolder)
+        try require(cloudSignal.wait(timeout: .now() + 3) == .success, "Cloud revision must reach its host before restart")
+        cloudHost.coordinator.stop(); drain(cloudHost)
+        let secondCloud = try cloudSource.publish(projectID: cloudProject, name: "Cloud part", payload: Data("cloud second".utf8))
+        guard let secondCloudFile = try cloudSource.archiveURLs().first(where: { $0.deletingPathExtension().lastPathComponent == secondCloud.id.uuidString }) else { throw CheckError.failed("Missing second cloud archive") }
+        try ProjectSyncStore.copyCloudArchive(from: secondCloudFile, to: cloudFolder)
+        cloudHost.coordinator.queue.sync { cloudHost.withholdLoad = false; cloudHost.loadCompletion = nil }
+        cloudHost.coordinator.start(pairingKey: Data(repeating: 0x47, count: 32))
+        try require(cloudSignal.wait(timeout: .now() + 5) == .success, "Cloud sync must resume after stopping during a pending reload")
+        drain(cloudHost)
+        let thirdCloud = try cloudSource.publish(projectID: cloudProject, name: "Cloud part", payload: Data("cloud third".utf8))
+        guard let thirdCloudFile = try cloudSource.archiveURLs().first(where: { $0.deletingPathExtension().lastPathComponent == thirdCloud.id.uuidString }) else { throw CheckError.failed("Missing third cloud archive") }
+        try ProjectSyncStore.copyCloudArchive(from: thirdCloudFile, to: cloudFolder)
+        cloudHost.coordinator.queue.sync { cloudHost.withholdLoad = true }
+        cloudHost.coordinator.setCloudDirectory(cloudFolder)
+        try require(cloudSignal.wait(timeout: .now() + 3) == .success, "Third cloud revision must be pending before folder change")
+        let replacementFolder = directory.appendingPathComponent("cloud-folder-replacement")
+        let fourthCloud = try cloudSource.publish(projectID: cloudProject, name: "Cloud part", payload: Data("cloud fourth".utf8))
+        guard let fourthCloudFile = try cloudSource.archiveURLs().first(where: { $0.deletingPathExtension().lastPathComponent == fourthCloud.id.uuidString }) else { throw CheckError.failed("Missing fourth cloud archive") }
+        try ProjectSyncStore.copyCloudArchive(from: fourthCloudFile, to: replacementFolder)
+        cloudHost.coordinator.setCloudDirectory(replacementFolder)
+        cloudHost.coordinator.queue.sync {
+            cloudHost.withholdLoad = false
+            cloudHost.loadCompletion?(true); cloudHost.loadCompletion = nil
+        }
+        try require(cloudSignal.wait(timeout: .now() + 3) == .success, "Selecting a new cloud folder must resume pending sync")
+        drain(cloudHost)
+        print("PASS sync coordinator: deterministic owner, snapshot exchange, checkpointed handoff, reload acknowledgement, hostile controls, explicit offline editing, serialized reloads, stopped callbacks")
+    }
+}

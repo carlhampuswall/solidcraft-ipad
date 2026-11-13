@@ -133,6 +133,8 @@ pub(crate) mod mesh_lod;
 pub mod mesh_units;
 pub mod messages;
 pub(crate) mod motion;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod nearby_sync;
 pub mod occurrence_drag;
 #[cfg(test)]
 mod pattern_arrow_tests;
@@ -1409,6 +1411,9 @@ impl SolveApp {
 
     /// Run a command programmatically (JSON parameters, no dialogs).
     pub fn run(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
+        if !self.session.sync_command_allowed(id) && solidcraft_engine::find_command(id).is_some() {
+            return Err(self.tr("ui.sync.viewer").into());
+        }
         crate::plugins::sync_policy(self);
         if id.eq_ignore_ascii_case("plugin.run")
             || solidcraft_engine::plugin::resolve_call(&self.session, id, &params).map_err(|e| e.to_string())?.is_some()
@@ -1904,6 +1909,10 @@ impl SolveApp {
     }
 
     fn start_with_variant_memory(&mut self, id: &str, remember_variant: bool, opener: Option<egui::Rect>, section_edit: bool) {
+        if !self.session.sync_command_allowed(id) && solidcraft_engine::find_command(id).is_some() {
+            self.set_status(self.tr("ui.sync.viewer").to_owned(), true);
+            return;
+        }
         // A tool can be started outside the frame's scope (a direct `start`, a shortcut in
         // `logic`): build its hint in the user's language, not the thread default.
         let _language = solidcraft_ui_text::scope(&self.preferences.language);

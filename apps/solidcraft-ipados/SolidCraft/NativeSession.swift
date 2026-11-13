@@ -225,6 +225,9 @@ final class NativeSession {
     var onWorkspace: ((WorkspaceState) -> Void)?
     var onCommandWillBegin: ((String) -> Void)?
     var onProjectChange: ((ProjectRecord) -> Void)?
+    var onSyncProjectChange: ((ProjectRecord) -> Void)?
+    var onProjectSaved: ((ProjectRecord) -> Void)?
+    private(set) var syncEditing = true
     private(set) var currentProject: ProjectRecord?
     // Main-thread snapshot for presenting Projects without waiting for CAD work.
     private(set) var cachedProjectContents: ProjectLibraryContents?
@@ -463,6 +466,7 @@ final class NativeSession {
         NativeEnvironment.current.preferences?.set(project.id.uuidString, forKey: Self.selectedProjectKey)
         #endif
         onProjectChange?(project)
+        onSyncProjectChange?(project)
         monitorProjectReferences()
     }
 
@@ -479,7 +483,7 @@ final class NativeSession {
     /// File polling runs on the existing serial engine queue. The bridge also
     /// refuses commands during numeric/model edits; active sketches defer it.
     private func refreshProjectReferences() {
-        guard alive, let project = currentProject, let ticket = lifecycle.ticket,
+        guard syncEditing, alive, let project = currentProject, let ticket = lifecycle.ticket,
               !projectBusy, !referenceCheckPending, commandActivities.isEmpty, toolActivityTicket == nil else { return }
         referenceCheckPending = true
         #if DEBUG
@@ -520,7 +524,7 @@ final class NativeSession {
     }
 
     private func projectTask<T>(_ operation: @escaping (BridgeState, ProjectLibrary, ProjectRecord?) throws -> T,
-                                refreshContents: Bool = true,
+                                refreshContents: Bool = true, publishSave: Bool = true,
                                 completion: @escaping (Result<T, BridgeError>) -> Void) {
         guard alive, !projectBusy else {
             completion(.failure(BridgeError(code: "busy", message: "ui.ipados.projects.busy"))); return
@@ -547,6 +551,7 @@ final class NativeSession {
                 if refreshContents, self.projectLibraryGeneration == generation { self.cachedProjectContents = contents }
                 self.projectBusy = false
                 self.commandActivities.remove(activity); self.publishActivityStatus()
+                if publishSave, case .success = result, let current, self.syncEditing { self.onProjectSaved?(current) }
                 completion(result)
                 self.refreshWorkspace(); self.redraw()
             }
@@ -556,6 +561,54 @@ final class NativeSession {
     private static func saveProject(_ state: BridgeState, _ project: ProjectRecord?) throws {
         if let project {
             _ = try state.request(JSONSerialization.data(withJSONObject: ["kind": "save_document", "path": project.file.path]), lane: .engine)
+        }
+    }
+
+    /// Freeze the shared engine gate, including worker copies, before handoff.
+    func setSyncEditing(_ editing: Bool, completion: @escaping (Bool) -> Void = { _ in }) {
+        syncEditing = editing
+        if !editing { autosave?.cancel(); autosave = nil }
+        engine.async { [weak self, state] in
+            let result = Result { try state.request(JSONSerialization.data(withJSONObject: ["kind": "sync_access", "editing": editing]), lane: .engine) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.alive else { completion(false); return }
+                switch result {
+                case .success: completion(true)
+                case .failure(let error): self.syncEditing = false; self.onFailure?(BridgeState.error(error)); completion(false)
+                }
+            }
+        }
+    }
+
+    /// Immutable sync payloads are validated by the existing engine on open.
+    /// An active project is replaced transactionally; other projects stay closed.
+    func receiveSyncedProject(_ revision: ProjectSyncRevision, source: URL, completion: @escaping (Bool) -> Void) {
+        let isCurrent = currentProject?.id == revision.projectID
+        projectTask({ state, library, _ in
+            let existing = try library.projects().first { $0.id == revision.projectID }
+            let directory = library.root.appendingPathComponent(revision.projectID.uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let destination = try existing?.file ?? directory.appendingPathComponent(ProjectLibrary.validName(revision.name)).appendingPathExtension("solidcraft")
+            let record = ProjectRecord(id: revision.projectID, file: destination, modified: Date())
+            if isCurrent { _ = try Self.replaceProject(state, source: source, project: record) }
+            else {
+                // A separate engine validates an unopened design before its
+                // previous on-disk copy can be replaced.
+                let candidate = BridgeState()
+                defer { candidate.close() }
+                _ = try Self.replaceProject(candidate, source: source, project: record)
+            }
+            return record
+        }, publishSave: false) { [weak self] result in
+            guard let self else { completion(false); return }
+            switch result {
+            case .success(let record):
+                if isCurrent {
+                    self.selectProject(record)
+                    self.setSyncEditing(self.syncEditing) { success in completion(success) }
+                } else { completion(true) }
+            case .failure(let error): self.onFailure?(error); completion(false)
+            }
         }
     }
 
@@ -761,7 +814,7 @@ final class NativeSession {
 
     private func scheduleAutosave(_ workspace: WorkspaceState) {
         autosave?.cancel(); autosave = nil
-        guard workspace.dirty == true, currentProject != nil, !projectBusy,
+        guard syncEditing, workspace.dirty == true, currentProject != nil, !projectBusy,
               autosaveFailure?.document != workspace.document_id || autosaveFailure?.revision != workspace.geometry_revision else { return }
         let work = DispatchWorkItem { [weak self] in
             self?.saveProject { [weak self] result in

@@ -88,6 +88,7 @@ fn help_label<'a>(app: &'a SolveApp, item: &str) -> &'a str {
 enum Entry {
     File(FileAction),
     Help(&'static str),
+    ProjectSync,
 }
 
 /// The entry's id and parameters for `action`.
@@ -116,6 +117,9 @@ fn id_of(action: &FileAction) -> (String, Option<Value>) {
 
 /// The entry with `id` and `params`, `None` for one this menu doesn't have.
 fn entry_of(id: &str, params: Option<&Value>) -> Option<Entry> {
+    if id == "ui.project_sync" {
+        return Some(Entry::ProjectSync);
+    }
     if id == OPEN_RECENT {
         return params.and_then(|p| p.get("path")).and_then(Value::as_str).map(|path| Entry::File(FileAction::OpenRecent(path.to_string())));
     }
@@ -178,7 +182,11 @@ fn menu_bar(app: &SolveApp, recent: &[String]) -> MenuBar {
         Item::sep(),
     ]);
     file.extend(EXPORTS.iter().map(|(label, action)| item(app.tr_label(label), action)));
-    file.extend([Item::sep(), item(app.tr_label("Design Properties"), &DESIGN_PROPERTIES)]);
+    file.extend([
+        Item::sep(),
+        item(app.tr_label("Design Properties"), &DESIGN_PROPERTIES),
+        Item::action("ui.project_sync", app.tr("ui.sync.title"), ""),
+    ]);
     let edit = vec![item(app.tr("ui.undo"), &FileAction::Undo), item(app.tr("ui.redo"), &FileAction::Redo)];
     let window = vec![item(app.tr_label("Agent Chat"), &FileAction::AgentChat)];
     let help = HELP.iter().map(|h| Item::action(HELP_ID, help_label(app, h), "").with(json!({ "item": h }))).collect();
@@ -201,6 +209,7 @@ fn menu_bar(app: &SolveApp, recent: &[String]) -> MenuBar {
 pub struct NativeMenu {
     menu: native_menu::NativeMenu,
     recent_paths: Vec<String>,
+    pub sync_requested: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -208,7 +217,7 @@ impl NativeMenu {
     pub fn new(app: &SolveApp, ctx: &egui::Context) -> Result<Self, String> {
         let recent_paths: Vec<String> = app.home.recent.iter().take(RECENT_COUNT).cloned().collect();
         let menu = native_menu::NativeMenu::new(&menu_bar(app, &recent_paths), ctx)?;
-        let native = Self { menu, recent_paths };
+        let native = Self { menu, recent_paths, sync_requested: false };
         native.update(app, ctx);
         Ok(native)
     }
@@ -217,6 +226,7 @@ impl NativeMenu {
         for (id, params) in self.menu.events() {
             match entry_of(&id, params.as_ref()) {
                 Some(Entry::Help(item)) => solidcraft_ui_egui::help::run(app, ctx, item),
+                Some(Entry::ProjectSync) => self.sync_requested = true,
                 // A focused text field takes its own Undo and Redo.
                 Some(Entry::File(action @ (FileAction::Undo | FileAction::Redo))) if ctx.egui_wants_keyboard_input() => {
                     raw.events.push(egui::Event::Key {
@@ -238,6 +248,7 @@ impl NativeMenu {
         self.menu.update(|id, params| match entry_of(id, params) {
             Some(Entry::File(action)) => action.menu_enabled(app, focus),
             Some(Entry::Help(item)) => solidcraft_ui_egui::help::available(app, item),
+            Some(Entry::ProjectSync) => true,
             None => false,
         });
     }
@@ -346,7 +357,7 @@ mod tests {
         entries.retain(|i| i.id != "-");
         // App menu 2 + Quit; File: New, Open, 1 recent, Clear, 3 inserts, Save, Save As, JSON,
         // Verify Signature, 7 exports, Properties; Edit 2; Window 1; Help 7.
-        assert_eq!(entries.len(), 3 + 4 + 3 + 4 + 7 + 1 + 2 + 1 + 7, "{:?}", entries.iter().map(|i| &i.id).collect::<Vec<_>>());
+        assert_eq!(entries.len(), 3 + 4 + 3 + 4 + 7 + 2 + 2 + 1 + 7, "{:?}", entries.iter().map(|i| &i.id).collect::<Vec<_>>());
         for item in &entries {
             assert!(entry_of(&item.id, item.params.as_ref()).is_some(), "`{}` {:?} runs nothing", item.id, item.params);
         }

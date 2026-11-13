@@ -1,0 +1,657 @@
+import Foundation
+
+protocol ProjectSyncTransport: AnyObject {
+    var onEvent: ((ProjectSyncNetwork.Event) -> Void)? { get set }
+    func start(pairingKey: Data, deviceID: UUID, displayName: String) throws
+    func connect(to peerID: UUID)
+    func send(_ payload: Data, completion: @escaping (Result<Void, Error>) -> Void)
+    func stop()
+}
+extension ProjectSyncNetwork: ProjectSyncTransport {}
+
+/// One revision graph, delivered through either iCloud files or an authenticated
+/// nearby connection. CAD interpretation stays in the Rust host.
+final class ProjectSyncCoordinator {
+    enum Event {
+        case status(String)
+        case peers([ProjectSyncNetwork.Peer])
+        case accessChanged(Bool)
+        case received(ProjectSyncRevision, URL, (Bool) -> Void)
+        case prepareHandoff((Bool) -> Void)
+        case checkpoint((Bool) -> Void)
+        case failed(String)
+    }
+    private struct Control: Codable {
+        var version = 1
+        let kind: String
+        var project: UUID?
+        var revision: UUID?
+        var request: UUID?
+        var editor: UUID?
+        var heads: [ProjectSyncRevision]?
+    }
+    var onEvent: ((Event) -> Void)?
+    let queue = DispatchQueue(label: "SolidCraft.sync.coordinator", qos: .userInitiated)
+    private let cloudQueue = DispatchQueue(label: "SolidCraft.sync.cloud", qos: .utility)
+    private let store: ProjectSyncStore
+    private let deviceID: UUID
+    private let displayName: String
+    private var injectedTransport: (any ProjectSyncTransport)?
+    private lazy var network: any ProjectSyncTransport = injectedTransport ?? ProjectSyncNetwork(queue: queue)
+    private var peer: UUID?
+    private var selectedPeer: UUID?
+    private var remoteEditors: [UUID: UUID] = [:]
+    private var project: UUID?
+    private var editor: UUID?
+    private var granting: UUID?
+    private var requesting: UUID?
+    private var requestDeadline = Date.distantPast
+    private var loading = Set<UUID>()
+    private var cloud: URL?
+    private var cloudBusy = false
+    private var timer: DispatchSourceTimer?
+    private var stopped = false
+    private var generation = UUID()
+    private var documentGeneration = UUID()
+    private var cloudGeneration = UUID()
+    private var loadedRevision: UUID?
+    private var blockedProjects = Set<UUID>()
+    private struct Incoming {
+        let id = UUID()
+        let archive: Data
+        let revision: ProjectSyncRevision
+        let restoring: Bool
+        let completion: () -> Void
+    }
+    private var incoming: [Incoming] = []
+    private var activeIncoming: Incoming?
+    private var incomingBytes = 0
+    private var applying = false
+
+    init(root: URL, deviceID: UUID, displayName: String, transport: (any ProjectSyncTransport)? = nil) throws {
+        self.injectedTransport = transport
+        store = try ProjectSyncStore(root: root)
+        self.deviceID = deviceID
+        self.displayName = displayName
+        let pendingFiles = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        for file in pendingFiles where file.lastPathComponent.hasPrefix("blocked-") {
+            if let projectID = UUID(uuidString: String(file.lastPathComponent.dropFirst(8))) { blockedProjects.insert(projectID) }
+        }
+        let selection = root.appendingPathComponent("selected-peer.txt")
+        if let info = try? selection.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+           info.isRegularFile == true, info.isSymbolicLink != true, (info.fileSize ?? 65) <= 64,
+           let data = try? Data(contentsOf: selection), let text = String(data: data, encoding: .utf8) {
+            selectedPeer = UUID(uuidString: text)
+        }
+    }
+
+    func start(pairingKey: Data) {
+        queue.async { [self] in
+            self.stopped = false
+            let token = self.generation
+            self.network.onEvent = { [weak self] event in
+                guard let self, !self.stopped, self.generation == token else { return }
+                self.networkEvent(event)
+            }
+            do { try self.network.start(pairingKey: pairingKey, deviceID: self.deviceID, displayName: self.displayName) }
+            catch { self.fail(error) }
+            self.startCloudTimer()
+        }
+    }
+
+    func connect(peerID: UUID) {
+        queue.async {
+            guard !self.stopped else { return }
+            self.selectedPeer = peerID
+            self.persistSelectedPeer(peerID)
+            self.network.connect(to: peerID)
+        }
+    }
+
+    /// Select a user-authorised iCloud Drive folder, retained by the host through
+    /// a security-scoped bookmark. No app container entitlement is necessary.
+    func setCloudDirectory(_ directory: URL?) {
+        queue.async {
+            self.cloudGeneration = UUID()
+            self.cloudBusy = false
+            self.cloud = directory
+            self.startCloudTimer(); self.syncCloud()
+        }
+    }
+
+    func open(projectID: UUID, expectedPayloadHash: String? = nil, completion: ((Bool) -> Void)? = nil) {
+        queue.async {
+            guard !self.stopped else { completion?(false); return }
+            do {
+                if let expectedPayloadHash, let head = try self.store.head(projectID: projectID),
+                   head.payloadHash != expectedPayloadHash {
+                    completion?(false)
+                    return
+                }
+            } catch { self.fail(error); completion?(false); return }
+            guard self.project != projectID else { completion?(true); self.access(self.editor == self.deviceID); return }
+            self.documentGeneration = UUID()
+            self.project = projectID
+            self.requesting = nil
+            self.granting = nil
+            self.loadedRevision = nil
+            self.loading.removeAll()
+            // Reconnecting never implicitly grants editing to a former viewer.
+            let remote = self.remoteEditors[projectID].flatMap { $0 == self.peer ? $0 : nil }
+            self.editor = self.blockedProjects.contains(projectID) ? nil : remote ?? (self.persistedViewer(projectID) ? nil : self.deviceID)
+            completion?(true)
+            self.access(self.editor == self.deviceID)
+            self.send(Control(kind: "open", project: projectID, editor: self.editor))
+        }
+    }
+
+    func publish(projectID: UUID, name: String, file: URL,
+                 completion: ((Result<ProjectSyncRevision, Error>) -> Void)? = nil) {
+        queue.async {
+            let result = Result {
+                guard !self.stopped else { throw Failure.stopped }
+                if self.project == projectID, self.editor != self.deviceID { throw Failure.viewer }
+                guard !self.blockedProjects.contains(projectID),
+                      !(self.applying && self.activeIncoming?.revision.projectID == projectID) else { throw Failure.reloadPending }
+                return try self.store.publish(projectID: projectID, name: name, file: file)
+            }
+            switch result {
+            case .success(let revision):
+                if self.project == projectID { self.loadedRevision = revision.id }
+                self.sendArchive(revision)
+                self.onEvent?(.status("ui.sync.saved"))
+            case .failure(let error): self.fail(error)
+            }
+            completion?(result)
+        }
+    }
+
+    /// Seed existing library designs once. A stale local copy must never become
+    /// a new descendant merely because a backup scan ran after cloud delivery.
+    func backupIfMissing(projectID: UUID, name: String, file: URL) {
+        queue.async {
+            guard !self.stopped else { return }
+            do {
+                guard try self.store.head(projectID: projectID) == nil,
+                      !self.persistedViewer(projectID) else { return }
+                let revision = try self.store.publish(projectID: projectID, name: name, file: file)
+                self.sendArchive(revision)
+            } catch { self.fail(error) }
+        }
+    }
+
+    func requestEditing() {
+        queue.async {
+            guard !self.stopped, let project = self.project, self.peer != nil,
+                  self.editor != self.deviceID, self.requesting == nil, self.loading.isEmpty else { return }
+            let request = UUID()
+            self.requesting = request
+            self.requestDeadline = Date().addingTimeInterval(30)
+            let token = self.generation
+            self.queue.asyncAfter(deadline: .now() + 30) {
+                guard !self.stopped, self.generation == token, self.project == project,
+                      self.requesting == request else { return }
+                self.requesting = nil
+                self.onEvent?(.failed("ui.sync.reload_failed"))
+            }
+            self.send(Control(kind: "request", project: project, request: request))
+            self.onEvent?(.status("ui.sync.handoff_waiting"))
+        }
+    }
+
+    /// Explicit offline work may fork history. It never steals a connected lease.
+    func setOfflineEditing() {
+        queue.async {
+            guard !self.stopped, self.peer == nil, self.project != nil, self.activeIncoming == nil else { return }
+            guard let project = self.project, !self.blockedProjects.contains(project) else {
+                self.onEvent?(.failed("ui.sync.reload_failed")); return
+            }
+            self.editor = self.deviceID
+            self.access(true)
+            self.onEvent?(.status("ui.sync.offline"))
+        }
+    }
+
+    func restore(revisionID: UUID, projectID: UUID) {
+        queue.async {
+            guard !self.stopped, self.peer == nil, self.project == nil || self.project == projectID else { return }
+            do {
+                self.acceptArchive(try self.store.archive(revisionID: revisionID, projectID: projectID), restoring: true)
+            } catch { self.fail(error) }
+        }
+    }
+
+    func history(completion: @escaping ([ProjectSyncRevision]) -> Void) {
+        queue.async {
+            do { completion(try self.store.revisions()) }
+            catch { self.fail(error); completion([]) }
+        }
+    }
+
+    func stop() {
+        queue.async {
+            self.stopped = true
+            self.generation = UUID()
+            self.documentGeneration = UUID()
+            self.cloudGeneration = UUID()
+            self.cloudBusy = false
+            self.network.stop()
+            self.timer?.cancel(); self.timer = nil
+            self.peer = nil
+            self.requesting = nil; self.granting = nil
+            self.loadedRevision = nil; self.loading.removeAll()
+            self.network.onEvent = nil
+            let cancelled = self.incoming + (self.activeIncoming.map { [$0] } ?? [])
+            self.incoming.removeAll(); self.activeIncoming = nil
+            self.incomingBytes = 0; self.applying = false
+            for item in cancelled { item.completion() }
+        }
+    }
+
+    private func networkEvent(_ event: ProjectSyncNetwork.Event) {
+        guard !stopped else { return }
+        switch event {
+        case .peers(let peers):
+            onEvent?(.peers(peers))
+            if peer == nil, let selectedPeer, peers.contains(where: { $0.id == selectedPeer }) { network.connect(to: selectedPeer) }
+        case .connected(let id):
+            peer = id; selectedPeer = id
+            persistSelectedPeer(id)
+            onEvent?(.status("ui.sync.connected"))
+            do { send(Control(kind: "catalog", heads: Array(try store.heads().prefix(1024)))) }
+            catch { fail(error) }
+            if let project { send(Control(kind: "open", project: project, editor: editor)) }
+        case .disconnected:
+            peer = nil; requesting = nil; granting = nil
+            // A viewer stays a viewer until explicit offline editing is chosen.
+            onEvent?(.status("ui.sync.disconnected"))
+        case .failed(let message): onEvent?(.failed(message))
+        case .message(let data):
+            do { try receive(data) } catch { fail(error) }
+        }
+    }
+
+    private func receive(_ data: Data) throws {
+        guard let tag = data.first else { throw Failure.protocolError }
+        if tag == 2 {
+            acceptArchive(Data(data.dropFirst()))
+            return
+        }
+        guard tag == 1, data.count <= 1024 * 1024 else { throw Failure.protocolError }
+        let message = try JSONDecoder().decode(Control.self, from: Data(data.dropFirst()))
+        guard message.version == 1 else { throw Failure.protocolError }
+        switch message.kind {
+        case "catalog":
+            guard let heads = message.heads, heads.count <= 1024 else { throw Failure.protocolError }
+            for revision in heads {
+                let local = try store.head(projectID: revision.projectID)
+                if local?.id != revision.id {
+                    send(Control(kind: "fetch", project: revision.projectID, revision: revision.id))
+                }
+            }
+        case "fetch":
+            guard let project = message.project, let revision = message.revision else { throw Failure.protocolError }
+            sendArchive(try store.revision(revisionID: revision, projectID: project))
+        case "open":
+            guard let openedProject = message.project, let peer else { return }
+            if message.editor == peer {
+                guard remoteEditors[openedProject] != nil || remoteEditors.count < 4096 else { throw Failure.backpressure }
+                remoteEditors[openedProject] = peer
+                if openedProject != project {
+                    try persistAccess(projectID: openedProject, editing: false)
+                    return
+                }
+            } else if message.editor == deviceID { remoteEditors.removeValue(forKey: openedProject) }
+            guard openedProject == project else { return }
+            if message.editor == peer {
+                // If both were offline editors, preserve checkpoints and choose
+                // one deterministic owner. Revision conflicts remain explicit.
+                if editor == deviceID {
+                    if deviceID.uuidString < peer.uuidString {
+                        send(Control(kind: "open", project: project, editor: deviceID))
+                    } else {
+                        freeze { success in
+                            if success, self.peer == peer { self.editor = peer; self.access(false) }
+                        }
+                    }
+                } else { editor = peer; access(false) }
+            } else if message.editor == nil, editor == deviceID {
+                send(Control(kind: "open", project: project, editor: deviceID))
+            }
+        case "request":
+            guard let requestedProject = message.project, let request = message.request, let peer else { throw Failure.protocolError }
+            // A closed design has no outstanding UI edits. Its last owner can
+            // hand over the durable checkpoint without changing the open design.
+            if requestedProject != project {
+                if !persistedViewer(requestedProject), let head = try store.head(projectID: requestedProject) {
+                    try persistAccess(projectID: requestedProject, editing: false)
+                    remoteEditors[requestedProject] = peer
+                    sendArchive(head)
+                    send(Control(kind: "grant", project: requestedProject, revision: head.id, request: request, editor: peer))
+                } else { send(Control(kind: "deny", project: requestedProject, request: request)) }
+                return
+            }
+            guard editor == deviceID, granting == nil, !applying else {
+                send(Control(kind: "deny", project: requestedProject, request: request))
+                return
+            }
+            granting = request
+            freeze { success in
+                guard self.granting == request, self.peer == peer else { return }
+                guard success else {
+                    self.granting = nil
+                    self.send(Control(kind: "deny", project: requestedProject, request: request))
+                    return
+                }
+                self.editor = peer; self.access(false)
+                do {
+                    guard let project = self.project, let head = try self.store.head(projectID: project) else { throw Failure.protocolError }
+                    self.sendArchive(head)
+                    self.send(Control(kind: "grant", project: project, revision: head.id, request: request, editor: peer))
+                } catch {
+                    self.send(Control(kind: "deny", project: requestedProject, request: request))
+                    self.fail(error)
+                }
+                self.granting = nil
+            }
+        case "grant":
+            guard message.project == project, message.request == requesting,
+                  message.editor == deviceID, let revision = message.revision,
+                  project != nil else { throw Failure.protocolError }
+            // The host must finish loading the preceding checkpoint first.
+            completeGrant(message, revision: revision)
+        case "deny":
+            guard message.project == project, message.request == requesting else { throw Failure.protocolError }
+            requesting = nil
+            onEvent?(.failed("ui.sync.checkpoint_failed"))
+        default: throw Failure.protocolError
+        }
+    }
+
+    /// The active item owns the checkpoint/reload acknowledgement until it
+    /// finishes. Neither transport may advance another head behind that reload.
+    private func acceptArchive(_ archive: Data, restoring: Bool = false, completion: @escaping () -> Void = {}) {
+        guard !stopped else { completion(); return }
+        do {
+            let metadata = try ProjectSyncStore.decode(archive).revision
+            let alreadyQueued = activeIncoming?.revision.id == metadata.id || incoming.contains { $0.revision.id == metadata.id }
+            if alreadyQueued, !restoring { completion(); return }
+            if let stored = try? store.archive(revisionID: metadata.id, projectID: metadata.projectID) {
+                guard stored == archive else { throw Failure.protocolError }
+                let latest = try store.head(projectID: metadata.projectID)?.id == metadata.id
+                let needsLoad = metadata.projectID == project && requesting != nil && loadedRevision != metadata.id &&
+                    latest
+                if !restoring && !needsLoad { completion(); return }
+            }
+            guard incoming.count < 8, incomingBytes <= ProjectSyncStore.maximumArchiveBytes * 2 - archive.count else {
+                throw Failure.backpressure
+            }
+            incomingBytes += archive.count
+            incoming.append(Incoming(archive: archive, revision: metadata, restoring: restoring, completion: completion))
+            pumpIncoming()
+        } catch { fail(error); completion() }
+    }
+
+    private func pumpIncoming() {
+        guard !stopped, activeIncoming == nil, !incoming.isEmpty else { return }
+        let item = incoming.removeFirst()
+        activeIncoming = item
+        let token = generation, documentToken = documentGeneration
+        // A viewer has no unsaved editable state to checkpoint. Background
+        // library projects do not interrupt the currently open design either.
+        if item.revision.projectID == project, editor == deviceID,
+           !blockedProjects.contains(item.revision.projectID) {
+            guard let onEvent else { finishIncoming(item); return }
+            onEvent(.checkpoint { success in
+                self.queue.async {
+                    guard self.generation == token, !self.stopped, self.activeIncoming?.id == item.id else { return }
+                    guard documentToken == self.documentGeneration else {
+                        self.finishIncoming(item)
+                        return
+                    }
+                    guard success else {
+                        self.onEvent?(.failed("ui.sync.checkpoint_failed"))
+                        self.access(self.editor == self.deviceID)
+                        self.finishIncoming(item)
+                        return
+                    }
+                    self.ingest(item)
+                }
+            })
+        } else { ingest(item) }
+    }
+
+    private func ingest(_ item: Incoming) {
+        let previouslyBlocked = blockedProjects.contains(item.revision.projectID)
+        do {
+            if item.restoring {
+                deliver(item)
+                return
+            }
+            // Persist the unapplied state before advancing the durable head.
+            // A process exit in between cannot make stale working bytes current.
+            try persistBlocked(projectID: item.revision.projectID, blocked: true)
+            let receipt = try store.ingest(item.archive)
+            let latest = try store.head(projectID: receipt.revision.projectID)?.id == receipt.revision.id
+            let needsLoad = receipt.disposition == .advanced ||
+                (receipt.disposition == .duplicate && requesting != nil && latest && loadedRevision != receipt.revision.id)
+            if needsLoad { deliver(item) }
+            else {
+                if !previouslyBlocked { try persistBlocked(projectID: item.revision.projectID, blocked: false) }
+                if receipt.disposition == .conflict {
+                    if item.revision.projectID == project { editor = nil; access(false) }
+                    onEvent?(.status("ui.sync.conflict"))
+                } else if item.revision.projectID == project { access(editor == deviceID) }
+                finishIncoming(item)
+            }
+        } catch {
+            if !previouslyBlocked { try? persistBlocked(projectID: item.revision.projectID, blocked: false) }
+            fail(error)
+            if item.revision.projectID == project { access(editor == deviceID) }
+            finishIncoming(item)
+        }
+    }
+
+    private func finishIncoming(_ item: Incoming) {
+        guard activeIncoming?.id == item.id else { return }
+        activeIncoming = nil
+        applying = false
+        incomingBytes -= item.archive.count
+        item.completion()
+        pumpIncoming()
+    }
+
+    private func completeGrant(_ message: Control, revision: UUID) {
+        guard !stopped, peer != nil, message.project == project, requesting == message.request else { return }
+        guard Date() < requestDeadline else { requesting = nil; onEvent?(.failed("ui.sync.reload_failed")); return }
+        if loadedRevision != revision || loading.contains(revision) || activeIncoming?.revision.projectID == project {
+            queue.asyncAfter(deadline: .now() + 0.05) { self.completeGrant(message, revision: revision) }
+            return
+        }
+        guard loadedRevision == revision else {
+            onEvent?(.failed("ui.sync.reload_failed")); return
+        }
+        requesting = nil; editor = deviceID; access(true)
+        send(Control(kind: "open", project: project, editor: deviceID))
+    }
+
+    private func deliver(_ item: Incoming) {
+        let revision = item.revision
+        let token = generation, documentToken = documentGeneration
+        do {
+            guard let onEvent else { throw Failure.reloadPending }
+            let directory = store.root.appendingPathComponent("incoming", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent(revision.id.uuidString + "-" + item.id.uuidString).appendingPathExtension("solidcraft")
+            try store.payload(revisionID: revision.id, projectID: revision.projectID).write(to: file, options: .atomic)
+            try persistBlocked(projectID: revision.projectID, blocked: true)
+            applying = true
+            loading.insert(revision.id)
+            if revision.projectID == project { access(false) }
+            onEvent(.received(revision, file, { success in
+                self.queue.async {
+                    defer { try? FileManager.default.removeItem(at: file) }
+                    guard !self.stopped, self.generation == token, self.activeIncoming?.id == item.id else { return }
+                    self.loading.remove(revision.id)
+                    let current = documentToken == self.documentGeneration && revision.projectID == self.project
+                    if success {
+                        do {
+                            // A restore selects a historical head only after the
+                            // Rust host has actually accepted that snapshot.
+                            if item.restoring { try self.store.selectHead(projectID: revision.projectID, revisionID: revision.id) }
+                            try self.persistBlocked(projectID: revision.projectID, blocked: false)
+                            if current {
+                                self.loadedRevision = revision.id
+                                self.access(self.editor == self.deviceID)
+                            }
+                        } catch {
+                            self.blockedProjects.insert(revision.projectID)
+                            if current { self.editor = nil; self.access(false) }
+                            self.fail(error)
+                        }
+                    } else {
+                        self.blockedProjects.insert(revision.projectID)
+                        if current { self.editor = nil; self.access(false) }
+                        self.onEvent?(.failed("ui.sync.reload_failed"))
+                    }
+                    self.finishIncoming(item)
+                }
+            }))
+        } catch { fail(error); finishIncoming(item) }
+    }
+
+    private func freeze(_ completion: @escaping (Bool) -> Void) {
+        guard let onEvent else { completion(false); return }
+        let token = generation, documentToken = documentGeneration
+        onEvent(.prepareHandoff { success in
+            self.queue.async {
+                guard !self.stopped, self.generation == token, self.documentGeneration == documentToken else { completion(false); return }
+                if !success, self.editor == self.deviceID { self.access(true) }
+                completion(success)
+            }
+        })
+    }
+
+    private func sendArchive(_ revision: ProjectSyncRevision) {
+        guard peer != nil else { return }
+        do {
+            var frame = Data([2]); frame.append(try store.archive(revisionID: revision.id, projectID: revision.projectID))
+            network.send(frame) { result in if case .failure(let error) = result { self.fail(error) } }
+        } catch { fail(error) }
+    }
+
+    private func send(_ message: Control) {
+        guard peer != nil else { return }
+        do {
+            var frame = Data([1]); frame.append(try JSONEncoder().encode(message))
+            network.send(frame) { result in if case .failure(let error) = result { self.fail(error) } }
+        } catch { fail(error) }
+    }
+
+    private func access(_ editing: Bool) {
+        if let project {
+            do {
+                try persistAccess(projectID: project, editing: editing)
+                onEvent?(.accessChanged(editing))
+            } catch { fail(error); onEvent?(.accessChanged(false)) }
+        }
+    }
+    private func persistAccess(projectID: UUID, editing: Bool) throws {
+        let file = store.root.appendingPathComponent("viewer-" + projectID.uuidString)
+        if editing {
+            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        } else { try Data().write(to: file, options: .atomic) }
+    }
+    private func persistBlocked(projectID: UUID, blocked: Bool) throws {
+        let file = store.root.appendingPathComponent("blocked-" + projectID.uuidString)
+        if blocked {
+            try Data().write(to: file, options: .atomic)
+            blockedProjects.insert(projectID)
+        } else {
+            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+            blockedProjects.remove(projectID)
+        }
+    }
+    private func persistedViewer(_ project: UUID) -> Bool {
+        FileManager.default.fileExists(atPath: store.root.appendingPathComponent("viewer-" + project.uuidString).path)
+    }
+    private func persistSelectedPeer(_ peerID: UUID) {
+        do { try Data(peerID.uuidString.utf8).write(to: store.root.appendingPathComponent("selected-peer.txt"), options: .atomic) }
+        catch { fail(error) }
+    }
+    private func fail(_ error: Error) { onEvent?(.failed(String(describing: error))) }
+    private enum Failure: Error { case protocolError, stopped, viewer, reloadPending, backpressure }
+
+    private func startCloudTimer() {
+        guard timer == nil, !stopped else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 2, repeating: 15)
+        timer.setEventHandler { [weak self] in self?.syncCloud() }
+        self.timer = timer; timer.resume()
+    }
+
+    private func syncCloud() {
+        guard !cloudBusy, let cloud, !stopped else { return }
+        cloudBusy = true
+        let token = generation, cloudToken = cloudGeneration
+        let archives: [URL]
+        do { archives = try store.archiveURLs() }
+        catch { cloudBusy = false; fail(error); return }
+        cloudQueue.async { [self] in
+            let scoped = cloud.startAccessingSecurityScopedResource()
+            do {
+                let remote = try ProjectSyncStore.cloudArchiveURLs(directory: cloud)
+                let remoteNames = Set(remote.map(\.lastPathComponent))
+                let localNames = Set(archives.map { $0.deletingLastPathComponent().lastPathComponent + "-" + $0.lastPathComponent })
+                for archive in archives {
+                    guard self.queue.sync(execute: { !self.stopped && self.generation == token && self.cloudGeneration == cloudToken }) else {
+                        self.finishCloud(cloud, scoped: scoped, token: token, cloudToken: cloudToken)
+                        return
+                    }
+                    let name = archive.deletingLastPathComponent().lastPathComponent + "-" + archive.lastPathComponent
+                    if !remoteNames.contains(name) { try ProjectSyncStore.copyCloudArchive(from: archive, to: cloud) }
+                }
+                self.importCloudFiles(remote.filter { !localNames.contains($0.lastPathComponent) }, offset: 0,
+                                      directory: cloud, scoped: scoped, token: token, cloudToken: cloudToken)
+            } catch {
+                self.finishCloud(cloud, scoped: scoped, token: token, cloudToken: cloudToken, error: error)
+            }
+        }
+    }
+
+    /// One cloud payload is resident at a time. Its host acknowledgement resumes
+    /// this worker, so a folder of backups cannot enqueue unbounded snapshots.
+    private func importCloudFiles(_ files: [URL], offset: Int, directory: URL, scoped: Bool,
+                                  token: UUID, cloudToken: UUID) {
+        guard offset < files.count,
+              queue.sync(execute: { !self.stopped && self.generation == token && self.cloudGeneration == cloudToken }) else {
+            finishCloud(directory, scoped: scoped, token: token, cloudToken: cloudToken)
+            return
+        }
+        do {
+            let archive = try ProjectSyncStore.readCloudArchive(files[offset])
+            queue.async { [self] in
+                guard !self.stopped, self.generation == token, self.cloudGeneration == cloudToken else {
+                    self.cloudQueue.async { self.finishCloud(directory, scoped: scoped, token: token, cloudToken: cloudToken) }
+                    return
+                }
+                self.acceptArchive(archive) {
+                    self.cloudQueue.async {
+                        self.importCloudFiles(files, offset: offset + 1, directory: directory, scoped: scoped,
+                                              token: token, cloudToken: cloudToken)
+                    }
+                }
+            }
+        } catch { finishCloud(directory, scoped: scoped, token: token, cloudToken: cloudToken, error: error) }
+    }
+
+    private func finishCloud(_ directory: URL, scoped: Bool, token: UUID, cloudToken: UUID, error: Error? = nil) {
+        if scoped { directory.stopAccessingSecurityScopedResource() }
+        queue.async { [self] in
+            self.cloudBusy = false
+            guard !self.stopped, self.generation == token else { return }
+            if self.cloudGeneration != cloudToken { self.syncCloud(); return }
+            if let error { self.fail(error) } else { self.onEvent?(.status("ui.sync.cloud_saved")) }
+        }
+    }
+}

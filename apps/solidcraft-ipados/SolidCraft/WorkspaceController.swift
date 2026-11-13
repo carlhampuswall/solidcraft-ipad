@@ -9,6 +9,7 @@ import Darwin
 final class FoundationController: UIViewController, UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate, UIPopoverPresentationControllerDelegate, UIGestureRecognizerDelegate {
     private let canvas = MetalCanvas()
     private let session = NativeSession()
+    private lazy var projectSync = AppleProjectSyncHost(session: session)
     private let workspace = UIView()
     private let top = UIView()
     private lazy var documentHeaderHold: UILongPressGestureRecognizer = {
@@ -746,6 +747,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         }
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
+        _ = projectSync
         let expected = generation
         session.onProjectChange = { [weak self] project in
             guard let self else { return }
@@ -2958,7 +2960,10 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         let attributes: UIMenuElement.Attributes = numericEditing || modellingEditing || !pending.isEmpty || preparingExport || pendingExport != nil ? .disabled : []
         return [
             UIAction(title: ProjectText.text("title"), image: WorkspaceIcon.image("folder", traits: traitCollection), attributes: attributes) { [weak self] _ in self?.showProjects() },
-            UIAction(title: ProjectText.text("save"), image: WorkspaceIcon.image("save", traits: traitCollection), attributes: attributes) { [weak self] _ in self?.localDocument(reopen: false) }
+            UIAction(title: ProjectText.text("save"), image: WorkspaceIcon.image("save", traits: traitCollection), attributes: attributes) { [weak self] _ in self?.localDocument(reopen: false) },
+            UIAction(title: NativeText.value("ui.sync.title"), attributes: attributes) { [weak self] _ in
+                guard let self else { return }; self.projectSync.present(from: self)
+            }
         ]
     }
 
@@ -4970,8 +4975,9 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         updateAvailability()
         canvas.updateDrawableSize()
     }
-    func activate() { loadViewIfNeeded(); active = true; session.activate(); updateSurface() }
+    func activate() { loadViewIfNeeded(); active = true; session.activate(); projectSync.activate(); updateSurface() }
     func suspend() {
+        projectSync.suspend()
         guard active else { return }
         railQuickAccess?.cancelDrag(); navigationQuickAccess?.cancelDrag()
         viewControlsPopover?.dismiss(animated: false); viewControlsPopover = nil
@@ -4996,6 +5002,7 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         canvas.cancelInput(); session.suspend()
     }
     func shutdown() {
+        projectSync.suspend()
         modellingAutomaticPreview.cancel()
         historyActivation = nil
         featureHistory.cancelScrub()
@@ -5727,7 +5734,7 @@ private extension FoundationController {
                 if browser.navigationController?.isToolbarHidden != false { issues.append("Project transfer toolbar hidden") }
                 let identifiers = Set((browser.navigationItem.rightBarButtonItems ?? []).compactMap(\.accessibilityIdentifier) + (browser.toolbarItems ?? []).compactMap(\.accessibilityIdentifier))
                 if !Set(["project-import", "project-export", "project-share"]).isSubset(of: identifiers) { issues.append("Project transfer actions missing") }
-                if self.projectMenuActions().count != 2 { issues.append("Transfer actions still in workspace menus") }
+                if self.projectMenuActions().count != 3 { issues.append("Transfer actions still in workspace menus") }
                 browser.setBusy(true)
                 if browser.toolbarItems?.contains(where: { $0.isEnabled }) == true { issues.append("Busy project transfer actions enabled") }
                 browser.setBusy(false)
