@@ -6,9 +6,14 @@ import CryptoKit
 #if !PROJECT_SYNC_HELPER_TESTS
 @main
 struct MacSyncHelper {
+    // The command handlers intentionally capture Runner weakly. Retain its
+    // service root explicitly for the complete lifetime of this process.
+    private static var retainedRunner: Runner?
+
     static func main() {
         do {
             let runner = try Runner()
+            retainedRunner = runner
             runner.run()
             dispatchMain()
         } catch {
@@ -44,6 +49,7 @@ private final class Runner {
     private let root: URL
     private let coordinator: ProjectSyncCoordinator
     private var pending: [String: (Bool) -> Void] = [:]
+    private let standardInput = FileHandle.standardInput
     private var input = Data()
     private var paths: [String: String]
     private var projects: [String: [String: String]]
@@ -66,7 +72,7 @@ private final class Runner {
         #if DEBUG
         projectSyncTrace("helper.runner.start")
         #endif
-        FileHandle.standardInput.readabilityHandler = { [weak self] handle in
+        standardInput.readabilityHandler = { [weak self] handle in
             let bytes = handle.availableData
             guard !bytes.isEmpty else { exit(0) }
             self?.queue.async { self?.receive(bytes) }
