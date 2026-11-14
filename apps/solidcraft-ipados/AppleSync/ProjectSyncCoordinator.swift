@@ -48,7 +48,14 @@ final class ProjectSyncCoordinator {
     private var requestDeadline = Date.distantPast
     private var loading = Set<UUID>()
     private var cloud: URL?
+    private var automaticPairing = false
+    private var manualPairingKey: Data?
+    private var transportPairingKey: Data?
+    private var cloudPairingKeys: [UUID: Data] = [:]
+    private var cloudPeers: [ProjectSyncNetwork.Peer] = []
+    private var nearbyPeers: [ProjectSyncNetwork.Peer] = []
     private var cloudBusy = false
+    private var cloudPass: UUID?
     private var timer: DispatchSourceTimer?
     private var stopped = false
     private var generation = UUID()
@@ -88,14 +95,39 @@ final class ProjectSyncCoordinator {
     func start(pairingKey: Data) {
         queue.async { [self] in
             self.stopped = false
-            let token = self.generation
-            self.network.onEvent = { [weak self] event in
-                guard let self, !self.stopped, self.generation == token else { return }
-                self.networkEvent(event)
-            }
-            do { try self.network.start(pairingKey: pairingKey, deviceID: self.deviceID, displayName: self.displayName) }
-            catch { self.fail(error) }
+            self.manualPairingKey = pairingKey
+            if self.automaticPairing, self.cloud != nil {
+                if let key = self.selectedPeer.flatMap({ self.cloudPairingKeys[$0] }) { self.startTransport(pairingKey: key) }
+            } else { self.startTransport(pairingKey: pairingKey) }
             self.startCloudTimer()
+        }
+    }
+
+    private func startTransport(pairingKey: Data) {
+        guard transportPairingKey != pairingKey else { return }
+        let token = generation
+        network.onEvent = { [weak self] event in
+            guard let self, !self.stopped, self.generation == token else { return }
+            self.networkEvent(event)
+        }
+        do {
+            try network.start(pairingKey: pairingKey, deviceID: deviceID, displayName: displayName)
+            transportPairingKey = pairingKey
+        } catch { fail(error) }
+    }
+
+    func setAutomaticPairing(_ enabled: Bool) {
+        queue.async {
+            self.automaticPairing = enabled
+            guard !self.stopped else { return }
+            if enabled, self.cloud != nil {
+                if let key = self.selectedPeer.flatMap({ self.cloudPairingKeys[$0] }) { self.startTransport(pairingKey: key) }
+                else { self.network.stop(); self.transportPairingKey = nil }
+                self.syncCloud()
+            }
+            else if let key = self.manualPairingKey { self.startTransport(pairingKey: key) }
+            else { self.network.stop(); self.transportPairingKey = nil }
+            self.emitPeers()
         }
     }
 
@@ -104,17 +136,27 @@ final class ProjectSyncCoordinator {
             guard !self.stopped else { return }
             self.selectedPeer = peerID
             self.persistSelectedPeer(peerID)
+            if self.automaticPairing, self.cloud != nil {
+                guard let key = self.cloudPairingKeys[peerID] else { return }
+                self.startTransport(pairingKey: key)
+            }
             self.network.connect(to: peerID)
         }
     }
 
     /// Select a user-authorised iCloud Drive folder, retained by the host through
     /// a security-scoped bookmark. No app container entitlement is necessary.
-    func setCloudDirectory(_ directory: URL?) {
+    func setCloudDirectory(_ directory: URL?, automaticPairing: Bool = false) {
         queue.async {
             self.cloudGeneration = UUID()
             self.cloudBusy = false
+            self.cloudPass = nil
             self.cloud = directory
+            self.automaticPairing = automaticPairing
+            self.cloudPairingKeys.removeAll(); self.cloudPeers.removeAll()
+            if !automaticPairing || directory == nil, let key = self.manualPairingKey { self.startTransport(pairingKey: key) }
+            else { self.network.stop(); self.transportPairingKey = nil }
+            self.emitPeers()
             self.startCloudTimer(); self.syncCloud()
         }
     }
@@ -235,7 +277,10 @@ final class ProjectSyncCoordinator {
             self.documentGeneration = UUID()
             self.cloudGeneration = UUID()
             self.cloudBusy = false
+            self.cloudPass = nil
             self.network.stop()
+            self.transportPairingKey = nil
+            self.nearbyPeers.removeAll()
             self.timer?.cancel(); self.timer = nil
             self.peer = nil
             self.requesting = nil; self.granting = nil
@@ -252,7 +297,8 @@ final class ProjectSyncCoordinator {
         guard !stopped else { return }
         switch event {
         case .peers(let peers):
-            onEvent?(.peers(peers))
+            nearbyPeers = peers
+            emitPeers()
             if peer == nil, let selectedPeer, peers.contains(where: { $0.id == selectedPeer }) { network.connect(to: selectedPeer) }
         case .connected(let id):
             peer = id; selectedPeer = id
@@ -269,6 +315,30 @@ final class ProjectSyncCoordinator {
         case .message(let data):
             do { try receive(data) } catch { fail(error) }
         }
+    }
+
+    private func emitPeers() {
+        var peers: [UUID: ProjectSyncNetwork.Peer] = [:]
+        for peer in nearbyPeers { peers[peer.id] = peer }
+        if automaticPairing { for peer in cloudPeers { peers[peer.id] = peer } }
+        onEvent?(.peers(peers.values.sorted { $0.id.uuidString < $1.id.uuidString }))
+    }
+
+    func acceptCloudPairing(_ scan: ProjectSyncCloudPairing.Scan, keys: [UUID: Data]) {
+        guard automaticPairing else { return }
+        cloudPairingKeys = keys
+        cloudPeers = scan.peers.map { .init(id: $0.id, name: $0.name) }
+        if selectedPeer == nil, scan.peers.count == 1, let id = scan.peers.first?.id {
+            selectedPeer = id; persistSelectedPeer(id)
+        }
+        if let selectedPeer, let key = keys[selectedPeer] {
+            startTransport(pairingKey: key)
+            if peer == nil { network.connect(to: selectedPeer) }
+        } else {
+            network.stop(); transportPairingKey = nil
+        }
+        emitPeers()
+        if scan.rejected { onEvent?(.failed("ui.sync.cloud_pairing_rejected")) }
     }
 
     private func receive(_ data: Data) throws {
@@ -593,28 +663,50 @@ final class ProjectSyncCoordinator {
     private func syncCloud() {
         guard !cloudBusy, let cloud, !stopped else { return }
         cloudBusy = true
+        let pass = UUID(); cloudPass = pass
         let token = generation, cloudToken = cloudGeneration
+        let pairAutomatically = automaticPairing
         let archives: [URL]
         do { archives = try store.archiveURLs() }
         catch { cloudBusy = false; fail(error); return }
         cloudQueue.async { [self] in
             let scoped = cloud.startAccessingSecurityScopedResource()
+            if pairAutomatically {
+                do {
+                    let key = try ProjectSyncIdentity.cloudPrivateKey(deviceID: deviceID)
+                    let pairing = try ProjectSyncCloudPairing(privateKey: key, deviceID: deviceID,
+                        displayName: displayName, pinDirectory: store.root)
+                    let scan = try pairing.exchange(in: cloud)
+                    var keys: [UUID: Data] = [:]
+                    for peer in scan.peers { keys[peer.id] = try pairing.deriveKey(with: peer) }
+                    let derived = keys
+                    queue.async { [self] in
+                        guard !stopped, generation == token, cloudGeneration == cloudToken else { return }
+                        acceptCloudPairing(scan, keys: derived)
+                    }
+                } catch {
+                    queue.async { [self] in
+                        guard !stopped, generation == token, cloudGeneration == cloudToken else { return }
+                        fail(error)
+                    }
+                }
+            }
             do {
                 let remote = try ProjectSyncStore.cloudArchiveURLs(directory: cloud)
                 let remoteNames = Set(remote.map(\.lastPathComponent))
                 let localNames = Set(archives.map { $0.deletingLastPathComponent().lastPathComponent + "-" + $0.lastPathComponent })
                 for archive in archives {
                     guard self.queue.sync(execute: { !self.stopped && self.generation == token && self.cloudGeneration == cloudToken }) else {
-                        self.finishCloud(cloud, scoped: scoped, token: token, cloudToken: cloudToken)
+                        self.finishCloud(cloud, scoped: scoped, token: token, cloudToken: cloudToken, pass: pass)
                         return
                     }
                     let name = archive.deletingLastPathComponent().lastPathComponent + "-" + archive.lastPathComponent
                     if !remoteNames.contains(name) { try ProjectSyncStore.copyCloudArchive(from: archive, to: cloud) }
                 }
                 self.importCloudFiles(remote.filter { !localNames.contains($0.lastPathComponent) }, offset: 0,
-                                      directory: cloud, scoped: scoped, token: token, cloudToken: cloudToken)
+                                      directory: cloud, scoped: scoped, token: token, cloudToken: cloudToken, pass: pass)
             } catch {
-                self.finishCloud(cloud, scoped: scoped, token: token, cloudToken: cloudToken, error: error)
+                self.finishCloud(cloud, scoped: scoped, token: token, cloudToken: cloudToken, pass: pass, error: error)
             }
         }
     }
@@ -622,35 +714,36 @@ final class ProjectSyncCoordinator {
     /// One cloud payload is resident at a time. Its host acknowledgement resumes
     /// this worker, so a folder of backups cannot enqueue unbounded snapshots.
     private func importCloudFiles(_ files: [URL], offset: Int, directory: URL, scoped: Bool,
-                                  token: UUID, cloudToken: UUID) {
+                                  token: UUID, cloudToken: UUID, pass: UUID) {
         guard offset < files.count,
               queue.sync(execute: { !self.stopped && self.generation == token && self.cloudGeneration == cloudToken }) else {
-            finishCloud(directory, scoped: scoped, token: token, cloudToken: cloudToken)
+            finishCloud(directory, scoped: scoped, token: token, cloudToken: cloudToken, pass: pass)
             return
         }
         do {
             let archive = try ProjectSyncStore.readCloudArchive(files[offset])
             queue.async { [self] in
                 guard !self.stopped, self.generation == token, self.cloudGeneration == cloudToken else {
-                    self.cloudQueue.async { self.finishCloud(directory, scoped: scoped, token: token, cloudToken: cloudToken) }
+                    self.cloudQueue.async { self.finishCloud(directory, scoped: scoped, token: token, cloudToken: cloudToken, pass: pass) }
                     return
                 }
                 self.acceptArchive(archive) {
                     self.cloudQueue.async {
                         self.importCloudFiles(files, offset: offset + 1, directory: directory, scoped: scoped,
-                                              token: token, cloudToken: cloudToken)
+                                              token: token, cloudToken: cloudToken, pass: pass)
                     }
                 }
             }
-        } catch { finishCloud(directory, scoped: scoped, token: token, cloudToken: cloudToken, error: error) }
+        } catch { finishCloud(directory, scoped: scoped, token: token, cloudToken: cloudToken, pass: pass, error: error) }
     }
 
-    private func finishCloud(_ directory: URL, scoped: Bool, token: UUID, cloudToken: UUID, error: Error? = nil) {
+    private func finishCloud(_ directory: URL, scoped: Bool, token: UUID, cloudToken: UUID, pass: UUID, error: Error? = nil) {
         if scoped { directory.stopAccessingSecurityScopedResource() }
         queue.async { [self] in
+            guard !self.stopped, self.generation == token, self.cloudGeneration == cloudToken,
+                  self.cloudPass == pass else { return }
             self.cloudBusy = false
-            guard !self.stopped, self.generation == token else { return }
-            if self.cloudGeneration != cloudToken { self.syncCloud(); return }
+            self.cloudPass = nil
             if let error { self.fail(error) } else { self.onEvent?(.status("ui.sync.cloud_saved")) }
         }
     }

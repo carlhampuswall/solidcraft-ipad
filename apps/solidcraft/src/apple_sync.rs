@@ -109,6 +109,7 @@ pub struct AppleSync {
     initialized: bool,
     pub visible: bool,
     pairing: String,
+    automatic_pairing_disabled: bool,
     cloud: String,
     peers: Vec<(String, String)>,
     history: Vec<Value>,
@@ -160,11 +161,20 @@ impl AppleSync {
     }
 
     fn attach(&mut self, app: &mut SolveApp, command: &str, path: String) {
+        // Keep the session's path spelling for engine/link identity, but the
+        // independently launched helper can only interpret absolute paths.
+        let helper_path = match absolute_project_path(&path) {
+            Ok(path) => path,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
         let was_editing = app.session.sync_editing();
         app.session.set_sync_editing(false);
         self.attached_path = Some(path.clone());
         self.attaching = Some((path.clone(), was_editing, Instant::now()));
-        self.send(json!({"command":command,"path":path}));
+        self.send(json!({"command":command,"path":helper_path}));
     }
 
     fn enabled_marker() -> Option<PathBuf> {
@@ -253,8 +263,11 @@ impl AppleSync {
             if self.last_change.is_some_and(|(_, at)| now.duration_since(at) >= Duration::from_millis(350)) {
                 if app.session.is_dirty() {
                     solidcraft_ui_egui::save_job::start(app, "file.save", json!({}));
-                } else if self.publishing.is_none() && self.last_published.as_ref() != Some(&(app.session.document_id.clone(), revision)) {
-                    self.publish(app, "");
+                } else if self.publishing.is_none()
+                    && self.last_published.as_ref() != Some(&(app.session.document_id.clone(), revision))
+                    && let Err(error) = self.publish(app, "")
+                {
+                    self.status = error;
                 }
             }
         }
@@ -263,15 +276,17 @@ impl AppleSync {
         }
     }
 
-    fn publish(&mut self, app: &mut SolveApp, token: &str) {
+    fn publish(&mut self, app: &mut SolveApp, token: &str) -> Result<(), String> {
         if self.stale_copy || self.attaching.is_some() {
-            return;
+            return Ok(());
         }
         let revision = app.session.design_revision();
         if let (Some(project), Some(path)) = (&self.project, &app.session.path) {
+            let path = absolute_project_path(path)?;
             self.publishing = Some((app.session.document_id.clone(), revision));
             self.send(json!({"command":"publish","project":project,"path":path,"name":app.session.doc.name,"token":token}));
         }
+        Ok(())
     }
 
     fn checkpoint_tick(&mut self, app: &mut SolveApp) {
@@ -313,7 +328,13 @@ impl AppleSync {
         if let Some(checkpoint) = &mut self.checkpoint {
             checkpoint.publish_sent = true;
         }
-        self.publish(app, &token);
+        if let Err(error) = self.publish(app, &token) {
+            self.status = error;
+            if let Some(checkpoint) = self.checkpoint.take() {
+                app.session.set_sync_editing(checkpoint.was_editing);
+                self.send(json!({"command":"ack","token":checkpoint.token,"ok":false}));
+            }
+        }
     }
 
     fn receive(&mut self, event: Value, app: &mut SolveApp) {
@@ -351,9 +372,10 @@ impl AppleSync {
         match string(&event, "event") {
             "ready" => {}
             "pairing" => self.pairing = string(&event, "code").into(),
+            "automatic_pairing" => self.automatic_pairing_disabled = event["enabled"].as_bool() != Some(true),
             "cloud" => self.cloud = string(&event, "path").into(),
             "unmanaged" => {
-                if Some(string(&event, "path")) == app.session.path.as_deref()
+                if helper_path_matches_session(string(&event, "path"), app.session.path.as_deref())
                     && let Some((path, was_editing, _)) = self.attaching.take()
                 {
                     let independent_copy = self.stale_copy
@@ -366,7 +388,7 @@ impl AppleSync {
                 }
             }
             "stale" => {
-                if Some(string(&event, "path")) == app.session.path.as_deref() {
+                if helper_path_matches_session(string(&event, "path"), app.session.path.as_deref()) {
                     self.attaching = None;
                     self.stale_copy = true;
                     self.project = Some(string(&event, "project").into());
@@ -377,13 +399,13 @@ impl AppleSync {
                 }
             }
             "opened" => {
-                if Some(string(&event, "path")) != app.session.path.as_deref() {
+                if !helper_path_matches_session(string(&event, "path"), app.session.path.as_deref()) {
                     return;
                 }
                 self.attaching = None;
                 self.stale_copy = false;
                 self.project = Some(string(&event, "project").into());
-                self.project_path = Some(string(&event, "path").into());
+                self.project_path = app.session.path.clone();
                 self.last_published =
                     if app.session.is_dirty() { None } else { Some((app.session.document_id.clone(), app.session.design_revision())) };
             }
@@ -471,17 +493,25 @@ impl AppleSync {
                     }
                     return;
                 }
-                ui.label(app.tr("ui.sync.pairing_help"));
-                ui.label(app.tr("ui.sync.pairing_key"));
-                ui.add(egui::TextEdit::singleline(&mut self.pairing).char_limit(64).password(true));
-                ui.horizontal(|ui| {
-                    if ui.button(app.tr("ui.sync.copy")).clicked() {
-                        ctx.copy_text(self.pairing.clone());
-                    }
-                    if ui.button(app.tr("ui.sync.apply_pairing_key")).clicked() {
-                        self.send(json!({"command":"pair","code":self.pairing}));
-                    }
-                });
+                let mut automatic_pairing = !self.automatic_pairing_disabled;
+                if ui.checkbox(&mut automatic_pairing, app.tr("ui.sync.automatic_pairing")).changed() {
+                    self.automatic_pairing_disabled = !automatic_pairing;
+                    self.send(json!({"command":"automatic_pairing","enabled":automatic_pairing}));
+                }
+                ui.label(app.tr("ui.sync.automatic_pairing_help"));
+                if self.automatic_pairing_disabled {
+                    ui.label(app.tr("ui.sync.pairing_help"));
+                    ui.label(app.tr("ui.sync.pairing_key"));
+                    ui.add(egui::TextEdit::singleline(&mut self.pairing).char_limit(64).password(true));
+                    ui.horizontal(|ui| {
+                        if ui.button(app.tr("ui.sync.copy")).clicked() {
+                            ctx.copy_text(self.pairing.clone());
+                        }
+                        if ui.button(app.tr("ui.sync.apply_pairing_key")).clicked() {
+                            self.send(json!({"command":"pair","code":self.pairing}));
+                        }
+                    });
+                }
                 if ui.button(app.tr("ui.sync.choose_cloud")).clicked() && self.picker.is_none() {
                     let (tx, rx) = std::sync::mpsc::channel();
                     let repaint = ctx.clone();
@@ -565,4 +595,84 @@ impl AppleSync {
 
 fn string<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Resolve relative CLI paths without dereferencing symlinks or changing the
+/// session's path. Helper requests and replies use this one transport spelling.
+fn absolute_project_path(path: &str) -> Result<String, String> {
+    if path.is_empty() {
+        return Err("ui.sync.path_unavailable".into());
+    }
+    let absolute = std::path::absolute(path).map_err(|error| error.to_string())?;
+    let absolute = absolute.into_os_string().into_string().map_err(|_| "ui.sync.path_unavailable".to_owned())?;
+    if absolute.len() >= 4096 {
+        return Err("ui.sync.path_unavailable".into());
+    }
+    Ok(absolute)
+}
+
+fn helper_path_matches_session(helper_path: &str, session_path: Option<&str>) -> bool {
+    if !std::path::Path::new(helper_path).is_absolute() {
+        return false;
+    }
+    session_path.and_then(|path| absolute_project_path(path).ok()).as_deref() == Some(helper_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relative_cli_project_accepts_absolute_helper_replies_without_rebinding_the_engine_path() {
+        let relative = "target/relative-sync-project.sc";
+        let absolute = std::env::current_dir().unwrap().join(relative).into_os_string().into_string().unwrap();
+        assert_eq!(absolute_project_path(relative).unwrap(), absolute);
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        app.session.path = Some(relative.into());
+        let mut sync = AppleSync::default();
+        sync.attach(&mut app, "attach", relative.into());
+        assert!(!app.session.sync_editing());
+        sync.event(json!({"event":"opened", "project":"test-project", "path":absolute}), &mut app);
+        sync.event(json!({"event":"access", "editing":true}), &mut app);
+        assert!(app.session.sync_editing());
+        assert_eq!(app.session.path.as_deref(), Some(relative));
+        assert_eq!(sync.project_path.as_deref(), Some(relative));
+        assert_eq!(sync.attached_path.as_deref(), Some(relative));
+        assert!(sync.attaching.is_none());
+    }
+
+    #[test]
+    fn absolute_helper_paths_preserve_stale_copy_checks_for_relative_projects() {
+        let relative = "target/relative-sync-project.sc";
+        let absolute = absolute_project_path(relative).unwrap();
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        app.session.path = Some(relative.into());
+        let mut sync = AppleSync::default();
+        sync.attach(&mut app, "attach", relative.into());
+        let unrelated = absolute_project_path("target/another-sync-project.sc").unwrap();
+        sync.event(json!({"event":"opened", "project":"other-project", "path":unrelated}), &mut app);
+        assert!(sync.project.is_none());
+        assert!(sync.attaching.is_some());
+        sync.event(json!({"event":"stale", "project":"test-project", "path":absolute}), &mut app);
+        sync.event(json!({"event":"access", "editing":true}), &mut app);
+        assert!(sync.stale_copy);
+        assert!(!app.session.sync_editing());
+        assert!(!helper_path_matches_session(relative, Some(relative)));
+    }
+
+    #[test]
+    fn an_unmanaged_relative_project_unlocks_and_invalid_paths_never_freeze_editing() {
+        let relative = "target/private-relative-project.sc";
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        app.session.path = Some(relative.into());
+        let mut sync = AppleSync::default();
+        sync.attach(&mut app, "attach", relative.into());
+        sync.event(json!({"event":"unmanaged", "path":absolute_project_path(relative).unwrap()}), &mut app);
+        assert!(app.session.sync_editing());
+        assert!(sync.attaching.is_none());
+        sync.attach(&mut app, "attach", String::new());
+        assert!(app.session.sync_editing());
+        assert!(sync.attaching.is_none());
+        assert!(absolute_project_path(&"a".repeat(4096)).is_err());
+    }
 }

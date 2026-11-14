@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 
 /// Device identity and the explicitly exchanged pairing secret. The secret is
 /// never placed in preferences, Bonjour metadata, logs or iCloud archives.
@@ -19,6 +20,41 @@ enum ProjectSyncIdentity {
         let id = UUID()
         defaults.set(id.uuidString, forKey: devicePreference)
         return id
+    }
+
+    /// Stable device-only agreement identity. Public records may be copied to
+    /// iCloud; this raw private key must remain in the local Keychain.
+    static func cloudPrivateKey(deviceID: UUID) throws -> Data {
+        var request = query
+        request[kSecAttrAccount as String] = "cloud-agreement-v1-" + deviceID.uuidString
+        var lookup = request
+        lookup[kSecReturnData as String] = true
+        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(lookup as CFDictionary, &result)
+        if status == errSecSuccess {
+            guard let data = result as? Data, data.count == 32 else { throw Failure.invalidStoredKey }
+            _ = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: data)
+            return data
+        }
+        guard status == errSecItemNotFound else { throw Failure.keychain(status) }
+        let key = Curve25519.KeyAgreement.PrivateKey().rawRepresentation
+        request[kSecValueData as String] = key
+        #if os(iOS)
+        request[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        #endif
+        let added = SecItemAdd(request as CFDictionary, nil)
+        if added == errSecDuplicateItem {
+            // Concurrent setup must converge on the identity already persisted.
+            var existing: CFTypeRef?
+            let found = SecItemCopyMatching(lookup as CFDictionary, &existing)
+            guard found == errSecSuccess else { throw Failure.keychain(found) }
+            guard let data = existing as? Data, data.count == 32 else { throw Failure.invalidStoredKey }
+            _ = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: data)
+            return data
+        }
+        guard added == errSecSuccess else { throw Failure.keychain(added) }
+        return key
     }
 
     private static var query: [String: Any] {

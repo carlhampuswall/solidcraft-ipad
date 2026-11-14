@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.sync.automatic_pairing": "Pair nearby devices through this iCloud folder",
+    "ui.sync.automatic_pairing_help": "Choose the same private iCloud folder on both devices to pair automatically. Anyone who can write to this folder can pair a device.",
+    "ui.sync.cloud_pairing_rejected": "A device record in the backup folder was rejected. Use a pairing code to reconnect a device whose identity changed.",
+    "ui.sync.path_unavailable": "The project’s file location could not be accessed."
+  },
+  "ar": {
+    "ui.sync.automatic_pairing": "إقران الأجهزة القريبة عبر مجلد iCloud هذا",
+    "ui.sync.automatic_pairing_help": "اختر مجلد iCloud الخاص نفسه على كلا الجهازين للإقران تلقائيًا. يمكن لأي شخص لديه صلاحية الكتابة في هذا المجلد إقران جهاز.",
+    "ui.sync.cloud_pairing_rejected": "تم رفض سجل جهاز في مجلد النسخ الاحتياطي. استخدم رمز إقران لإعادة توصيل جهاز تغيّرت هويته.",
+    "ui.sync.path_unavailable": "تعذّر الوصول إلى موقع ملف المشروع."
+  },
+  "de": {
+    "ui.sync.automatic_pairing": "Geräte in der Nähe über diesen iCloud-Ordner koppeln",
+    "ui.sync.automatic_pairing_help": "Wähle auf beiden Geräten denselben privaten iCloud-Ordner, um sie automatisch zu koppeln. Alle mit Schreibzugriff auf diesen Ordner können ein Gerät koppeln.",
+    "ui.sync.cloud_pairing_rejected": "Ein Geräteeintrag im Sicherungsordner wurde abgelehnt. Verwende einen Kopplungscode, um ein Gerät mit geänderter Identität erneut zu verbinden.",
+    "ui.sync.path_unavailable": "Auf den Speicherort der Projektdatei konnte nicht zugegriffen werden."
+  },
+  "he": {
+    "ui.sync.automatic_pairing": "קישור מכשירים קרובים דרך תיקיית iCloud זו",
+    "ui.sync.automatic_pairing_help": "בחרו באותה תיקיית iCloud פרטית בשני המכשירים כדי לקשר ביניהם אוטומטית. כל מי שיכול לכתוב לתיקייה הזו יכול לקשר מכשיר.",
+    "ui.sync.cloud_pairing_rejected": "רשומת מכשיר בתיקיית הגיבוי נדחתה. השתמשו בקוד קישור כדי לחבר מחדש מכשיר שהזהות שלו השתנתה.",
+    "ui.sync.path_unavailable": "לא ניתן לגשת למיקום קובץ הפרויקט."
+  },
+  "ja": {
+    "ui.sync.automatic_pairing": "このiCloudフォルダを使って近くのデバイスをペアリング",
+    "ui.sync.automatic_pairing_help": "両方のデバイスで同じ非共有のiCloudフォルダを選ぶと、自動的にペアリングされます。このフォルダに書き込める人は誰でもデバイスをペアリングできます。",
+    "ui.sync.cloud_pairing_rejected": "バックアップフォルダ内のデバイス情報が拒否されました。識別情報が変わったデバイスを再接続するには、ペアリングコードを使用してください。",
+    "ui.sync.path_unavailable": "プロジェクトファイルの保存場所にアクセスできませんでした。"
+  },
+  "ko": {
+    "ui.sync.automatic_pairing": "이 iCloud 폴더를 통해 근처 기기 페어링",
+    "ui.sync.automatic_pairing_help": "자동으로 페어링하려면 두 기기에서 동일한 비공개 iCloud 폴더를 선택하세요. 이 폴더에 쓸 수 있는 사람은 누구나 기기를 페어링할 수 있습니다.",
+    "ui.sync.cloud_pairing_rejected": "백업 폴더의 기기 기록이 거부되었습니다. 기기 식별 정보가 변경된 경우 페어링 코드를 사용해 다시 연결하세요.",
+    "ui.sync.path_unavailable": "프로젝트 파일 위치에 접근할 수 없습니다."
+  },
+  "vi": {
+    "ui.sync.automatic_pairing": "Ghép đôi các thiết bị ở gần qua thư mục iCloud này",
+    "ui.sync.automatic_pairing_help": "Chọn cùng một thư mục iCloud riêng tư trên cả hai thiết bị để tự động ghép đôi. Bất kỳ ai có quyền ghi vào thư mục này đều có thể ghép đôi một thiết bị.",
+    "ui.sync.cloud_pairing_rejected": "Một bản ghi thiết bị trong thư mục sao lưu đã bị từ chối. Hãy dùng mã ghép đôi để kết nối lại thiết bị có danh tính đã thay đổi.",
+    "ui.sync.path_unavailable": "Không thể truy cập vị trí tệp của dự án."
+  },
+  "zh": {
+    "ui.sync.automatic_pairing": "通过此 iCloud 文件夹配对附近设备",
+    "ui.sync.automatic_pairing_help": "在两台设备上选择同一个私有 iCloud 文件夹即可自动配对。任何有权写入此文件夹的人都可以配对设备。",
+    "ui.sync.cloud_pairing_rejected": "备份文件夹中的一条设备记录被拒绝。请使用配对码重新连接身份信息已更改的设备。",
+    "ui.sync.path_unavailable": "无法访问项目文件所在位置。"
+  }
+}

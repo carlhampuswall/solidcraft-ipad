@@ -9,16 +9,32 @@ folder. Local saves remain available offline. Sync is off until enabled.
 1. Enable **Project sync** in the iPad Projects menu and **File > Project sync**
    on the Mac. Existing iPad library projects receive an initial backup; on the
    Mac, use **Sync current project** to share a saved design.
-2. Create a pairing code on one device and enter that code on the other device.
-   The code is a random secret stored in the device's Keychain. Keep it private.
-3. Choose the other device from the nearby device list. Both apps need local
-   network permission. Start with both apps open on the same local network.
-4. Choose the same backup folder in iCloud Drive on both devices. Folder access
-   is retained through native bookmarks. No custom iCloud container, CloudKit
-   database, app account, hosted server or new cloud billing account is needed.
+2. Choose the same **private** backup folder in iCloud Drive on both devices.
+   This enables automatic pairing through that folder. Folder access is retained
+   through native bookmarks. No custom iCloud container, CloudKit database, app
+   account, hosted server or new cloud billing account is needed.
+3. Leave both apps open while iCloud transfers their public device records. With
+   exactly one other device record, each app selects the other device and starts
+   the nearby connection automatically. Both apps need local network permission;
+   start with both apps on the same local network. The initial pairing depends on
+   iCloud propagation, even though later project updates use the direct connection.
+4. If the folder contains more than two devices, choose the intended counterpart
+   from the device list on **both** devices. An existing counterpart selection is
+   retained. A listed cloud device may be offline; its record alone does not
+   establish a nearby connection.
 5. Start sharing from one project. Open its synced counterpart on the other
    device rather than independently importing the same file twice: library
    project UUIDs, not filenames, identify a shared project.
+
+The selected folder establishes trust for automatic pairing. Anyone who can
+write to it can enroll a device. Use a private folder; this is not a check of
+Apple Account identity or proof that every device belongs to the same person.
+
+You can still create a pairing code on one device and enter it on the other.
+Using a manual code disables automatic folder pairing so the two methods do not
+replace each other's connection keys. Keep the code private. To return to folder
+pairing, enable **Pair nearby devices through this iCloud folder** on the Mac or
+use that action on the iPad; choosing a folder on the iPad also re-enables it.
 
 The cloud folder contains immutable `.screvision` archives. Each contains bounded
 sync metadata and the original `.solidcraft` payload with a SHA-256 digest. It is
@@ -72,7 +88,28 @@ events or CAD commands. The iPad's existing autosave debounce is 1.5 seconds;
 large files and model reconstruction add latency. This is fast saved-state sync,
 not a guarantee of instantaneous modelling or internet-wide live collaboration.
 
-Pairing uses TLS 1.2 PSK with a cryptographically random 256-bit key. Discovery
+## Pairing identities
+
+Automatic pairing writes public `.scpeer` device records alongside the revision
+archives. A record identifies a device and its X25519 public key. The corresponding
+private key stays in that device's Keychain; it is never written to the cloud
+folder. Devices derive a shared connection key through X25519 and HKDF, binding
+both device UUIDs and public keys in a deterministic order. The derived secret
+also stays out of the cloud folder.
+
+The first accepted public key for a device UUID is pinned locally. A replacement
+key for that UUID is rejected instead of silently trusted. A reinstall or identity
+change can therefore require manual pairing: create a pairing code on one device
+and enter the same code on the other. Switching to a manual code disables the
+folder pairing path; it does not rewrite an existing public-key pin.
+
+Public device records persist when a device is offline or no longer used. Stale
+records can prevent the two-device automatic choice. Select the current
+counterpart on both devices rather than treating every listed record as an
+available peer. The app does not automatically prune these records.
+
+Both pairing methods authenticate the direct connection with TLS 1.2 PSK. Manual
+pairing codes contain a cryptographically random 256-bit key. Discovery
 advertisements are untrusted. Frame lengths, archive sizes, names, ancestry and
 payload digests are checked before use. Current payload limit is 128 MiB and
 history depth is bounded at 16,384 ancestors; exceeding a limit reports an error
@@ -98,5 +135,8 @@ needs local sockets; restricted sandboxes can deny those services.
 Also run the native workspace harness, iPad device-target compilation and the
 affected Rust checks. The engine test suite requires a separate explicit request
 under `TASK-COORDINATION.md`. Physical iPad/Mac handoff, background transitions,
-actual iCloud propagation and signed distribution remain separate acceptance
-checks; loopback networking or compilation cannot establish those results.
+two-way iCloud propagation and signed distribution remain separate acceptance
+checks; loopback networking or compilation cannot establish those results. Apple
+file metadata has confirmed upload of an initial Mac backup. That single-file
+upload does not establish iPad delivery, automatic pairing or editor handoff;
+those physical-device acceptance checks have not passed yet.

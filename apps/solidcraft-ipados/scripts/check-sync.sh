@@ -17,18 +17,19 @@ xcrun --sdk macosx swiftc -warnings-as-errors \
 "$check_dir/store-check"
 xcrun --sdk macosx swiftc -warnings-as-errors \
   -module-cache-path "$check_dir/module-cache" \
+  "$sync_dir/ProjectSyncIdentity.swift" "$sync_dir/ProjectSyncCloudPairing.swift" \
   "$sync_dir/ProjectSyncStore.swift" "$sync_dir/ProjectSyncNetwork.swift" \
   "$sync_dir/ProjectSyncCoordinator.swift" "$sync_dir/Tests/CoordinatorMain.swift" \
   -o "$check_dir/coordinator-check"
 "$check_dir/coordinator-check"
 xcrun --sdk macosx swiftc -warnings-as-errors \
   -module-cache-path "$check_dir/module-cache" \
-  "$sync_dir/ProjectSyncIdentity.swift" "$sync_dir/Tests/IdentityMain.swift" \
+  "$sync_dir/ProjectSyncIdentity.swift" "$sync_dir/ProjectSyncCloudPairing.swift" "$sync_dir/Tests/IdentityMain.swift" \
   -o "$check_dir/identity-check"
 "$check_dir/identity-check"
 xcrun --sdk macosx swiftc -warnings-as-errors -D PROJECT_SYNC_HELPER_TESTS \
   -module-cache-path "$check_dir/module-cache" \
-  "$sync_dir/ProjectSyncIdentity.swift" "$sync_dir/ProjectSyncStore.swift" \
+  "$sync_dir/ProjectSyncIdentity.swift" "$sync_dir/ProjectSyncCloudPairing.swift" "$sync_dir/ProjectSyncStore.swift" \
   "$sync_dir/ProjectSyncNetwork.swift" "$sync_dir/ProjectSyncCoordinator.swift" \
   "$sync_dir/MacSyncHelper.swift" "$sync_dir/MacSyncHelperTests.swift" \
   -o "$check_dir/helper-check"

@@ -5,10 +5,13 @@ private final class TestSyncTransport: ProjectSyncTransport {
     var queue: DispatchQueue?
     weak var remote: TestSyncTransport?
     var transmitted: [Data] = []
+    var pairingKeys: [Data] = []
+    var connections: [UUID] = []
+    var stops = 0
 
-    func start(pairingKey: Data, deviceID: UUID, displayName: String) throws {}
-    func connect(to peerID: UUID) {}
-    func stop() {}
+    func start(pairingKey: Data, deviceID: UUID, displayName: String) throws { pairingKeys.append(pairingKey) }
+    func connect(to peerID: UUID) { connections.append(peerID) }
+    func stop() { stops += 1 }
     func send(_ payload: Data, completion: @escaping (Result<Void, Error>) -> Void) {
         transmitted.append(payload)
         if let remote, let queue = remote.queue { queue.async { remote.onEvent?(.message(payload)) } }
@@ -26,6 +29,7 @@ private final class TestSyncHost {
     var editable = false
     var failures: [String] = []
     var received: [(ProjectSyncRevision, Data)] = []
+    var peers: [ProjectSyncNetwork.Peer] = []
     var dirtyPayload: Data?
     var checkpointSucceeds = true
     var prepareSucceeds = true
@@ -51,6 +55,7 @@ private final class TestSyncHost {
             self.editable = editable
             if editable { becameEditor?.signal() }
         case .failed(let error): failures.append(error)
+        case .peers(let peers): self.peers = peers
         case .checkpoint(let completion): checkpoint(completion, allowed: checkpointSucceeds)
         case .prepareHandoff(let completion): checkpoint(completion, allowed: prepareSucceeds)
         case .received(let revision, let file, let completion):
@@ -263,6 +268,45 @@ struct ProjectSyncCoordinatorTests {
         }
         try require(cloudSignal.wait(timeout: .now() + 3) == .success, "Selecting a new cloud folder must resume pending sync")
         drain(cloudHost)
+        // Cloud enrollment feeds verified peer keys into the existing transport.
+        // No real Keychain, folder provider or network is used in this case.
+        let paired = try TestSyncHost(root: directory.appendingPathComponent("auto-pair-host"), deviceID: UUID(), project: UUID())
+        defer { paired.coordinator.stop(); drain(paired) }
+        let duplicateID = UUID()
+        paired.transport.emit(.peers([.init(id: duplicateID, name: "Wi-Fi"), .init(id: duplicateID, name: "Peer-to-peer")]))
+        drain(paired)
+        try require(paired.coordinator.queue.sync { paired.peers.count == 1 && paired.peers.first?.id == duplicateID }, "Repeated Bonjour identity across interfaces must be deduplicated safely")
+        paired.coordinator.setAutomaticPairing(true); drain(paired)
+        let firstPeer = ProjectSyncCloudPairing.Peer(id: UUID(), name: "Mac", publicKey: Data(repeating: 1, count: 32))
+        let anotherPeer = ProjectSyncCloudPairing.Peer(id: UUID(), name: "iPad", publicKey: Data(repeating: 2, count: 32))
+        let firstKey = Data(repeating: 0x31, count: 32), anotherKey = Data(repeating: 0x32, count: 32)
+        paired.coordinator.queue.sync {
+            paired.coordinator.acceptCloudPairing(.init(peers: [firstPeer, anotherPeer], rejected: false), keys: [firstPeer.id:firstKey, anotherPeer.id:anotherKey])
+        }
+        drain(paired)
+        try require(paired.coordinator.queue.sync { paired.transport.connections.isEmpty }, "Several cloud devices require an explicit peer choice")
+        paired.coordinator.queue.sync {
+            paired.coordinator.acceptCloudPairing(.init(peers: [firstPeer], rejected: false), keys: [firstPeer.id:firstKey])
+        }
+        drain(paired)
+        try require(paired.coordinator.queue.sync { paired.transport.pairingKeys.last == firstKey && paired.transport.connections.last == firstPeer.id }, "One cloud counterpart must pair and connect automatically")
+        let starts = paired.coordinator.queue.sync { paired.transport.pairingKeys.count }
+        paired.coordinator.queue.sync {
+            paired.coordinator.acceptCloudPairing(.init(peers: [firstPeer, anotherPeer], rejected: false), keys: [firstPeer.id:firstKey, anotherPeer.id:anotherKey])
+        }
+        drain(paired)
+        try require(paired.coordinator.queue.sync { paired.transport.pairingKeys.count == starts }, "A repeated scan or new device must not disrupt the selected peer")
+        let stops = paired.coordinator.queue.sync { paired.transport.stops }
+        paired.coordinator.queue.sync { paired.coordinator.acceptCloudPairing(.init(peers: [], rejected: true), keys: [:]) }
+        drain(paired)
+        try require(paired.coordinator.queue.sync { paired.transport.stops > stops }, "A missing verified record must stop the cached cloud connection")
+        paired.coordinator.setAutomaticPairing(false); drain(paired)
+        try require(paired.coordinator.queue.sync { paired.transport.pairingKeys.last == Data(repeating: 0x47, count: 32) }, "Manual pairing must remain available after opting out")
+        paired.coordinator.queue.sync {
+            paired.coordinator.acceptCloudPairing(.init(peers: [firstPeer], rejected: false), keys: [firstPeer.id:firstKey])
+        }
+        drain(paired)
+        try require(paired.coordinator.queue.sync { paired.transport.pairingKeys.last == Data(repeating: 0x47, count: 32) }, "A late cloud scan must not undo manual pairing")
         print("PASS sync coordinator: deterministic owner, snapshot exchange, checkpointed handoff, reload acknowledgement, hostile controls, explicit offline editing, serialized reloads, stopped callbacks")
     }
 }

@@ -7,6 +7,7 @@ mkdir -p "$(dirname -- "$output")"
 arch=${2:-$(uname -m)}
 case "$arch" in aarch64) arch=arm64 ;; esac
 /usr/bin/xcrun swiftc -parse-as-library -O -swift-version 5 -target "$arch-apple-macosx11.0" -module-cache-path "$root/../../target/apple-sync-module-cache" \
+  "$root/AppleSync/ProjectSyncCloudPairing.swift" \
   "$root/AppleSync/ProjectSyncIdentity.swift" \
   "$root/AppleSync/ProjectSyncStore.swift" \
   "$root/AppleSync/ProjectSyncNetwork.swift" \

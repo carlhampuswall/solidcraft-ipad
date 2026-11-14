@@ -49,6 +49,7 @@ private final class Runner {
     private var projects: [String: [String: String]]
     private var cloudURL: URL?
     private var cloudScope = false
+    private var automaticPairing: Bool { !defaults.bool(forKey: "SolidCraft.sync.automaticPairingDisabled") }
 
     init() throws {
         let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -77,6 +78,7 @@ private final class Runner {
                 } catch { self.emit(["event": "failed", "message": String(describing: error)]) }
             }
             self.emit(["event": "ready"])
+            self.emit(["event": "automatic_pairing", "enabled": self.automaticPairing])
             self.emitProjects()
         }
     }
@@ -107,10 +109,19 @@ private final class Runner {
             emit(["event": "pairing", "code": try ProjectSyncIdentity.pairingCode() ?? ""])
         case "pair":
             guard let code = message["code"] as? String else { return }
+            let key = try ProjectSyncIdentity.decodePairingCode(code)
             coordinator.stop()
-            let key = try ProjectSyncIdentity.usePairingCode(code)
+            _ = try ProjectSyncIdentity.usePairingCode(code)
+            defaults.set(true, forKey: "SolidCraft.sync.automaticPairingDisabled")
+            coordinator.setAutomaticPairing(false)
             coordinator.start(pairingKey: key)
             emit(["event": "pairing", "code": code])
+            emit(["event": "automatic_pairing", "enabled": false])
+        case "automatic_pairing":
+            guard let enabled = message["enabled"] as? Bool else { return }
+            defaults.set(!enabled, forKey: "SolidCraft.sync.automaticPairingDisabled")
+            coordinator.setAutomaticPairing(enabled)
+            emit(["event": "automatic_pairing", "enabled": enabled])
         case "connect":
             if let text = message["peer"] as? String, let id = UUID(uuidString: text) { coordinator.connect(peerID: id) }
         case "cloud":
@@ -190,7 +201,7 @@ private final class Runner {
         if cloudScope { cloudURL?.stopAccessingSecurityScopedResource() }
         cloudURL = url; cloudScope = access
         defaults.set(bookmark, forKey: "SolidCraft.sync.cloudBookmark")
-        coordinator.setCloudDirectory(url)
+        coordinator.setCloudDirectory(url, automaticPairing: automaticPairing)
         emit(["event": "cloud", "path": url.path])
     }
 

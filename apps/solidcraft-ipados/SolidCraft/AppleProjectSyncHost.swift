@@ -16,6 +16,7 @@ final class AppleProjectSyncHost: NSObject, UIDocumentPickerDelegate {
     private let defaults = NativeEnvironment.current.preferences
     private let enabledKey = "SolidCraft.sync.enabled"
     private let cloudKey = "SolidCraft.sync.cloudBookmark"
+    private let automaticPairingDisabledKey = "SolidCraft.sync.automaticPairingDisabled"
 
     init(session: NativeSession) {
         self.session = session
@@ -61,7 +62,10 @@ final class AppleProjectSyncHost: NSObject, UIDocumentPickerDelegate {
                         }
                     }
                     if let key { coordinator.start(pairingKey: key) }
-                    if let directory { coordinator.setCloudDirectory(directory) }
+                    if let directory {
+                        coordinator.setCloudDirectory(directory, automaticPairing: !preferences.bool(forKey: self.automaticPairingDisabledKey))
+                    }
+                    self.message = "ui.sync.saved"
                     if let bookmarkError { self.message = bookmarkError }
                     if let project = self.session?.currentProject { self.selected(project) }
                     self.session?.listProjects { [weak self] result in
@@ -153,6 +157,13 @@ final class AppleProjectSyncHost: NSObject, UIDocumentPickerDelegate {
         }
         if enabled {
             add(panel, "choose_cloud") { [weak self] in self?.chooseCloud() }
+            if defaults?.bool(forKey: automaticPairingDisabledKey) == true {
+                add(panel, "automatic_pairing") { [weak self] in
+                    guard let self else { return }
+                    self.defaults?.set(false, forKey: self.automaticPairingDisabledKey)
+                    self.coordinator?.setAutomaticPairing(true)
+                }
+            }
             add(panel, "new_pairing_key") { [weak self] in self?.newPairingCode() }
             add(panel, "apply_pairing_key") { [weak self] in self?.enterPairingCode() }
             for peer in peers {
@@ -173,6 +184,7 @@ final class AppleProjectSyncHost: NSObject, UIDocumentPickerDelegate {
     private func newPairingCode() {
         do {
             let code = try ProjectSyncIdentity.generatePairingCode()
+            defaults?.set(true, forKey: automaticPairingDisabledKey)
             restart()
             let panel = UIAlertController(title: text("pairing_key"), message: text("pairing_help"), preferredStyle: .alert)
             panel.addTextField { field in field.text = code; field.isEnabled = true; field.autocorrectionType = .no; field.font = .monospacedSystemFont(ofSize: 12, weight: .regular) }
@@ -189,6 +201,7 @@ final class AppleProjectSyncHost: NSObject, UIDocumentPickerDelegate {
             guard let self else { return }
             do {
                 _ = try ProjectSyncIdentity.usePairingCode(panel?.textFields?.first?.text ?? "")
+                self.defaults?.set(true, forKey: self.automaticPairingDisabledKey)
                 self.restart()
             } catch { self.showFailure(error) }
         }
@@ -209,7 +222,8 @@ final class AppleProjectSyncHost: NSObject, UIDocumentPickerDelegate {
         do {
             let data = try directory.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
             defaults?.set(data, forKey: cloudKey)
-            coordinator?.setCloudDirectory(directory)
+            defaults?.set(false, forKey: automaticPairingDisabledKey)
+            coordinator?.setCloudDirectory(directory, automaticPairing: true)
         } catch { showFailure(error) }
     }
 

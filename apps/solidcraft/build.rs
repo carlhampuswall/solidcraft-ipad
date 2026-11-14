@@ -45,6 +45,7 @@ fn version_resource(version: &str) -> String {
 fn build_sync_helper() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../solidcraft-ipados");
     for source in [
+        "ProjectSyncCloudPairing.swift",
         "ProjectSyncIdentity.swift",
         "ProjectSyncStore.swift",
         "ProjectSyncNetwork.swift",
