@@ -4781,10 +4781,11 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     }
     private func showFailure(_ error: BridgeError) {
         featureHistory.cancelPlayback()
-        failure = error.message; pending = ""
-        if state == nil { browserMessage.text = error.message + "\n" + WorkspaceStyle.text("retry") }
+        let message = error.message.hasPrefix("ui.sync.") ? NativeText.value(error.message) : error.message
+        failure = message; pending = ""
+        if state == nil { browserMessage.text = message + "\n" + WorkspaceStyle.text("retry") }
         updateStatus(); updateAvailability()
-        UIAccessibility.post(notification: .announcement, argument: error.message)
+        UIAccessibility.post(notification: .announcement, argument: message)
     }
     @objc private func retryBrowser() { session.refreshWorkspace() }
 

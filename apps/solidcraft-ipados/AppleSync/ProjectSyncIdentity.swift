@@ -153,3 +153,11 @@ enum ProjectSyncIdentity {
         data.map { String(format: "%02x", $0) }.joined()
     }
 }
+
+#if DEBUG
+/// Opt-in production-path diagnostics. Never includes keys or bookmark data.
+func projectSyncTrace(_ stage: String) {
+    guard ProcessInfo.processInfo.arguments.contains("--project-sync-trace") else { return }
+    NSLog("SolidCraftSync: %@", stage)
+}
+#endif

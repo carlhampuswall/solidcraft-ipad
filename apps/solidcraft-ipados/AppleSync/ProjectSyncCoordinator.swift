@@ -662,6 +662,9 @@ final class ProjectSyncCoordinator {
 
     private func syncCloud() {
         guard !cloudBusy, let cloud, !stopped else { return }
+        #if DEBUG
+        projectSyncTrace("cloud.begin")
+        #endif
         cloudBusy = true
         let pass = UUID(); cloudPass = pass
         let token = generation, cloudToken = cloudGeneration
@@ -671,12 +674,27 @@ final class ProjectSyncCoordinator {
         catch { cloudBusy = false; fail(error); return }
         cloudQueue.async { [self] in
             let scoped = cloud.startAccessingSecurityScopedResource()
+            #if DEBUG
+            projectSyncTrace("cloud.scope \(scoped)")
+            #endif
             if pairAutomatically {
                 do {
+                    #if DEBUG
+                    projectSyncTrace("cloud.keychain.begin")
+                    #endif
                     let key = try ProjectSyncIdentity.cloudPrivateKey(deviceID: deviceID)
+                    #if DEBUG
+                    projectSyncTrace("cloud.keychain.end")
+                    #endif
                     let pairing = try ProjectSyncCloudPairing(privateKey: key, deviceID: deviceID,
                         displayName: displayName, pinDirectory: store.root)
+                    #if DEBUG
+                    projectSyncTrace("cloud.enrollment.begin")
+                    #endif
                     let scan = try pairing.exchange(in: cloud)
+                    #if DEBUG
+                    projectSyncTrace("cloud.enrollment.end peers=\(scan.peers.count)")
+                    #endif
                     var keys: [UUID: Data] = [:]
                     for peer in scan.peers { keys[peer.id] = try pairing.deriveKey(with: peer) }
                     let derived = keys
@@ -692,7 +710,13 @@ final class ProjectSyncCoordinator {
                 }
             }
             do {
+                #if DEBUG
+                projectSyncTrace("cloud.archives.list.begin")
+                #endif
                 let remote = try ProjectSyncStore.cloudArchiveURLs(directory: cloud)
+                #if DEBUG
+                projectSyncTrace("cloud.archives.list.end count=\(remote.count)")
+                #endif
                 let remoteNames = Set(remote.map(\.lastPathComponent))
                 let localNames = Set(archives.map { $0.deletingLastPathComponent().lastPathComponent + "-" + $0.lastPathComponent })
                 for archive in archives {
@@ -721,7 +745,13 @@ final class ProjectSyncCoordinator {
             return
         }
         do {
+            #if DEBUG
+            projectSyncTrace("cloud.archive.read \(files[offset].lastPathComponent)")
+            #endif
             let archive = try ProjectSyncStore.readCloudArchive(files[offset])
+            #if DEBUG
+            projectSyncTrace("cloud.archive.read.end")
+            #endif
             queue.async { [self] in
                 guard !self.stopped, self.generation == token, self.cloudGeneration == cloudToken else {
                     self.cloudQueue.async { self.finishCloud(directory, scoped: scoped, token: token, cloudToken: cloudToken, pass: pass) }
@@ -738,6 +768,9 @@ final class ProjectSyncCoordinator {
     }
 
     private func finishCloud(_ directory: URL, scoped: Bool, token: UUID, cloudToken: UUID, pass: UUID, error: Error? = nil) {
+        #if DEBUG
+        projectSyncTrace("cloud.finish error=\(error.map(String.init(describing:)) ?? "none")")
+        #endif
         if scoped { directory.stopAccessingSecurityScopedResource() }
         queue.async { [self] in
             guard !self.stopped, self.generation == token, self.cloudGeneration == cloudToken,

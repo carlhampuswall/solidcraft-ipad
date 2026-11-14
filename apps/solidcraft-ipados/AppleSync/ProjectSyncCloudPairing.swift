@@ -54,7 +54,13 @@ final class ProjectSyncCloudPairing {
         guard folderInfo.isDirectory == true, folderInfo.isSymbolicLink != true else { throw Failure.invalidRecord }
         let localFile = directory.appendingPathComponent(Self.filename(local))
         let localBytes = try JSONEncoder().encode(Record(peer: local))
+        #if DEBUG
+        projectSyncTrace("enrollment.own.write.begin")
+        #endif
         try Self.writeCoordinated(localBytes, to: localFile)
+        #if DEBUG
+        projectSyncTrace("enrollment.own.write.end")
+        #endif
         let entries = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "scpeer" }
         // Reject the whole enrollment list if it is excessive, retaining cloud
@@ -64,7 +70,13 @@ final class ProjectSyncCloudPairing {
         var rejected = false
         for file in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             do {
+                #if DEBUG
+                projectSyncTrace("enrollment.peer.read \(file.lastPathComponent)")
+                #endif
                 let record = try JSONDecoder().decode(Record.self, from: Self.readCoordinated(file))
+                #if DEBUG
+                projectSyncTrace("enrollment.peer.read.end")
+                #endif
                 guard record.version == 1, Self.valid(record.peer), Self.filename(record.peer) == file.lastPathComponent else {
                     throw Failure.invalidRecord
                 }
@@ -79,7 +91,14 @@ final class ProjectSyncCloudPairing {
                 groups[record.peer.id, default: []].append(record.peer)
             } catch { rejected = true }
         }
-        return try enroll(groups: groups, rejected: rejected)
+        #if DEBUG
+        projectSyncTrace("enrollment.pins.begin")
+        #endif
+        let scan = try enroll(groups: groups, rejected: rejected)
+        #if DEBUG
+        projectSyncTrace("enrollment.pins.end")
+        #endif
+        return scan
     }
 
     /// Old and replacement coordinators can overlap during suspension. The
@@ -183,6 +202,9 @@ final class ProjectSyncCloudPairing {
         var coordinationError: NSError?
         var result: Result<Void, Error> = .failure(Failure.invalidRecord)
         NSFileCoordinator().coordinate(writingItemAt: file, options: [], error: &coordinationError) { url in
+            #if DEBUG
+            projectSyncTrace("enrollment.own.write.accessor")
+            #endif
             result = Result {
                 if FileManager.default.fileExists(atPath: url.path) {
                     let existing = try JSONDecoder().decode(Record.self, from: read(url, maximum: maximumRecordBytes))

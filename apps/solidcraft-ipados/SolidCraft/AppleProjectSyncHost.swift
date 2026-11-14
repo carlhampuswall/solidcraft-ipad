@@ -61,6 +61,9 @@ final class AppleProjectSyncHost: NSObject, UIDocumentPickerDelegate {
                             self.receive(event)
                         }
                     }
+                    #if DEBUG
+                    projectSyncTrace("host.activate folder=\(directory != nil) manualKey=\(key != nil)")
+                    #endif
                     if let key { coordinator.start(pairingKey: key) }
                     if let directory {
                         coordinator.setCloudDirectory(directory, automaticPairing: !preferences.bool(forKey: self.automaticPairingDisabledKey))
@@ -139,6 +142,9 @@ final class AppleProjectSyncHost: NSObject, UIDocumentPickerDelegate {
                 self?.restoring = false; completion(success)
             }
         case .failed(let error):
+            #if DEBUG
+            projectSyncTrace("host.failure \(error)")
+            #endif
             message = error
             // Keep the last error visible in the sync panel; networking does not
             // repeatedly interrupt modelling with modal alerts.
