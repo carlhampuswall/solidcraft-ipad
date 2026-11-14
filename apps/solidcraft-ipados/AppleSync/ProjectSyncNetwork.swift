@@ -22,13 +22,14 @@ final class ProjectSyncNetwork {
     enum Failure: Error {
         case invalidPairingKey, notConnected, messageTooLarge, backpressure
         case invalidFrame, invalidHello, stopped
+        case connectionLimit, retiredIncarnation, staleIncarnation
     }
 
     // A 128 MiB design, up to 1 MiB revision header, framing and message tag.
     static let maximumMessageBytes = 129 * 1024 * 1024 + 64 * 1024
     private static let service = "_solidcraft-sync._tcp"
     private static let maximumCandidates = 4
-    private static let helloPrefix = Data("SolidCraftSync/1\n".utf8)
+    private static let helloPrefix = Data("SolidCraftSync/2\n".utf8)
 
     /// Set before start. All events and send completions run on `queue`.
     var onEvent: ((Event) -> Void)?
@@ -39,6 +40,14 @@ final class ProjectSyncNetwork {
     private var deviceID: UUID?
     private var displayName = ""
     private var generation: UInt64 = 0
+    private var incarnation: UUID?
+    private var attachOrder: UInt64 = 0
+    private struct RemoteIncarnation: Equatable {
+        let peer: UUID
+        let session: UUID
+    }
+    private var retiredIncarnations: [RemoteIncarnation] = []
+    private var latestRemote: (identity: RemoteIncarnation, order: UInt64)?
     private var endpoints: [UUID: NWEndpoint] = [:]
     private var candidates: [UUID: Link] = [:]
     private var active: Link?
@@ -49,6 +58,8 @@ final class ProjectSyncNetwork {
         let outgoing: Bool
         let expectedPeer: UUID?
         var peer: UUID?
+        var incarnation: UUID?
+        var order: UInt64 = 0
         var ready = false
         var receivingHello = true
         var header = Data()
@@ -98,6 +109,7 @@ final class ProjectSyncNetwork {
             guard let self else { return }
             self.stopOnQueue()
             self.deviceID = deviceID
+            self.incarnation = UUID()
             self.displayName = name
             self.parameters = params
             self.listener = newListener
@@ -166,6 +178,10 @@ final class ProjectSyncNetwork {
         for link in Array(candidates.values) { discard(link, error: Failure.stopped, report: false) }
         active = nil
         parameters = nil
+        incarnation = nil
+        attachOrder = 0
+        latestRemote = nil
+        retiredIncarnations.removeAll()
         endpoints.removeAll()
         if wasConnected { onEvent?(.disconnected) }
         onEvent?(.peers([]))
@@ -223,6 +239,14 @@ final class ProjectSyncNetwork {
     }
 
     private func attach(_ link: Link, token: UInt64) {
+        let next = attachOrder.addingReportingOverflow(1)
+        guard !next.overflow else {
+            link.connection.cancel()
+            onEvent?(.failed(String(describing: Failure.connectionLimit)))
+            return
+        }
+        attachOrder = next.partialValue
+        link.order = attachOrder
         candidates[link.id] = link
         link.connection.stateUpdateHandler = { [weak self, weak link] state in
             guard let self, let link, self.generation == token, self.candidates[link.id] != nil else { return }
@@ -231,8 +255,10 @@ final class ProjectSyncNetwork {
             #endif
             switch state {
             case .ready:
-                guard let deviceID = self.deviceID else { self.discard(link, error: Failure.stopped); return }
-                let hello = Self.helloPrefix + Data(deviceID.uuidString.utf8)
+                guard let deviceID = self.deviceID, let incarnation = self.incarnation else {
+                    self.discard(link, error: Failure.stopped); return
+                }
+                let hello = Self.helloPrefix + Data((deviceID.uuidString + "\n" + incarnation.uuidString).utf8)
                 self.write(hello, to: link) { [weak self, weak link] result in
                     guard let self, let link, self.generation == token, self.candidates[link.id] != nil else { return }
                     switch result {
@@ -286,25 +312,63 @@ final class ProjectSyncNetwork {
         }
     }
 
+    /// Version 1 has no incarnation and cannot safely replace a ghost session.
+    static func helloIdentity(_ payload: Data) -> (device: UUID, incarnation: UUID)? {
+        guard payload.count <= 128, payload.starts(with: Self.helloPrefix),
+              let text = String(data: payload.dropFirst(Self.helloPrefix.count), encoding: .utf8) else { return nil }
+        let fields = text.split(separator: "\n", omittingEmptySubsequences: false)
+        guard fields.count == 2, let deviceText = fields.first, let incarnationText = fields.last,
+              deviceText.utf8.count == 36, incarnationText.utf8.count == 36,
+              let device = UUID(uuidString: String(deviceText)), let incarnation = UUID(uuidString: String(incarnationText)) else { return nil }
+        return (device, incarnation)
+    }
+
     private func acceptHello(_ payload: Data, link: Link) -> Bool {
-        guard payload.starts(with: Self.helloPrefix),
-              let text = String(data: payload.dropFirst(Self.helloPrefix.count), encoding: .utf8),
-              let peer = UUID(uuidString: text), let local = deviceID, peer != local,
-              link.expectedPeer == nil || link.expectedPeer == peer else {
+        guard let identity = Self.helloIdentity(payload),
+              let local = deviceID, identity.device != local else {
+            discard(link, error: Failure.invalidHello); return false
+        }
+        let peer = identity.device
+        guard link.expectedPeer == nil || link.expectedPeer == peer else {
             discard(link, error: Failure.invalidHello); return false
         }
         link.peer = peer
+        link.incarnation = identity.incarnation
+        let remote = RemoteIncarnation(peer: peer, session: identity.incarnation)
+        guard !retiredIncarnations.contains(remote) else {
+            discard(link, error: Failure.retiredIncarnation, report: false); return false
+        }
+        if let latestRemote, latestRemote.identity.peer == peer, latestRemote.identity != remote,
+           link.order <= latestRemote.order {
+            discard(link, error: Failure.staleIncarnation, report: false); return false
+        }
         link.receivingHello = false
         link.ready = true
         if let current = active, current.id != link.id {
-            // The lower UUID's outgoing connection wins simultaneous connects.
-            let preferredOutgoing = local.uuidString < peer.uuidString
-            guard current.peer == peer, link.outgoing == preferredOutgoing,
-                  current.outgoing != preferredOutgoing else {
+            guard current.peer == peer else {
                 discard(link, error: Failure.stopped, report: false); return false
+            }
+            if current.incarnation == identity.incarnation {
+                // Direction resolves duplicates only within one remote start.
+                let preferredOutgoing = local.uuidString < peer.uuidString
+                guard link.outgoing == preferredOutgoing, current.outgoing != preferredOutgoing else {
+                    discard(link, error: Failure.stopped, report: false); return false
+                }
+            } else {
+                // A restarted peer must supersede the old ready TCP connection
+                // even when the old direction is the canonical one.
+                guard link.order > current.order else {
+                    discard(link, error: Failure.staleIncarnation, report: false); return false
+                }
             }
             discard(current, error: Failure.stopped, report: false)
         }
+        if let latestRemote, latestRemote.identity.peer == peer, latestRemote.identity != remote {
+            if retiredIncarnations.count >= 32 { retiredIncarnations.removeFirst() }
+            retiredIncarnations.append(latestRemote.identity)
+        }
+        let previousOrder = latestRemote?.identity == remote ? latestRemote?.order ?? 0 : 0
+        latestRemote = (remote, max(link.order, previousOrder))
         active = link
         onEvent?(.connected(peer))
         return true
@@ -360,9 +424,11 @@ final class ProjectSyncNetwork {
         let endpoints = endpoints.keys.map(\.uuidString).sorted().joined(separator: ",")
         let links = candidates.values.sorted { $0.id.uuidString < $1.id.uuidString }.map {
             "\($0.id.uuidString):expected=\($0.expectedPeer?.uuidString ?? none):peer=\($0.peer?.uuidString ?? none)" +
+                ":incarnation=\($0.incarnation?.uuidString ?? none):order=\($0.order)" +
                 ":ready=\($0.ready):outgoing=\($0.outgoing):state=\(Self.stateName($0.connection.state))"
         }.joined(separator: ",")
         projectSyncTrace("network.\(stage) local=\(deviceID?.uuidString ?? none) target=\(target?.uuidString ?? none)" +
+            " incarnation=\(incarnation?.uuidString ?? none) retired=\(retiredIncarnations.count)" +
             " configured=\(parameters != nil) active=\(active?.peer?.uuidString ?? none)" +
             " endpoints=[\(endpoints)] candidates=[\(links)]")
     }

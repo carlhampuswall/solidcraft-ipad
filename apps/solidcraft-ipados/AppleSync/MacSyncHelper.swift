@@ -183,7 +183,16 @@ private final class Runner {
             coordinator.publish(projectID: id, name: message["name"] as? String ?? "Project", file: URL(fileURLWithPath: path)) { result in
                 self.queue.async {
                     switch result {
-                    case .success: self.emit(["event": "published", "token": token, "ok": true])
+                    case .success(let revision):
+                        let workingPath = URL(fileURLWithPath: path).standardizedFileURL.path
+                        if self.paths[workingPath] == id.uuidString {
+                            // Received snapshots may have been loaded into an existing
+                            // working file. Open project must follow that file after a save.
+                            self.projects[id.uuidString] = ["id": id.uuidString, "name": revision.name, "path": workingPath]
+                            self.defaults.set(self.projects, forKey: "SolidCraft.sync.projects")
+                            self.emitProjects()
+                        }
+                        self.emit(["event": "published", "token": token, "ok": true])
                     case .failure(let error): self.emit(["event": "published", "token": token, "ok": false, "message": String(describing: error)])
                     }
                 }

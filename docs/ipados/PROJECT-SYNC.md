@@ -124,6 +124,13 @@ payload digests are checked before use. Current payload limit is 128 MiB and
 history depth is bounded at 16,384 ancestors; exceeding a limit reports an error
 and leaves the saved project available locally.
 
+The version 2 connection greeting includes a fresh session UUID for each native
+transport start. A restarted app can replace its previous authenticated socket
+without waiting for that socket to time out. Retired sessions and delayed older
+connections cannot replace the current session. Both devices must use this
+greeting version; the earlier development greeting is rejected. Pairing keys and
+backup archives remain compatible across this transport change.
+
 ## Platform boundary
 
 `apps/solidcraft-ipados/AppleSync` contains the shared native services. The iPad
