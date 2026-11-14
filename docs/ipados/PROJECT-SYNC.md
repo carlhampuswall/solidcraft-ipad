@@ -164,6 +164,25 @@ the 15-second scan interval did not imply a 15-second delivery time.
 
 Restart testing also exposed two recovery regressions: desktop reserialization
 changed cache bytes and caused a false stale-copy lock, and two persisted viewers
-could not request ownership while connected. The affected recovery paths require
-a follow-up physical acceptance run after their fixes. Background/suspension,
-physical Pencil input and signed distribution remain separate checks.
+could not request ownership while connected. Subsequent physical runs verified
+exact-byte recovery, explicit ownership recovery when both devices were viewers,
+and reopening received files without the false lock. A separate transport
+regression retained an old authenticated connection after the other app restarted;
+the version-2 greeting distinguishes each process session.
+
+Candidate `a93cb011` passed Mac-only restart and handoff, followed by a separate
+iPad-only restart and return handoff with the Mac left running. The final Mac edit
+changed the test extrusion from 16 to 17 mm. Both devices retained the identical
+revision archive, the iPad rejected viewer edits, and **Open project** reopened the
+current Mac working file without a stale-copy lock. The Mac measured the expected
+3400 mm³ volume, and iCloud metadata reported the new backup uploaded. Evidence is
+in the ignored `target/apple-project-sync-device/handoff-resume-session.json`, with
+links to the earlier cloud-only, conflict and backup-restore cases. Earlier failed
+and partial session records remain preserved.
+
+The acceptance helper uses ad-hoc signing, whose Keychain identity changes after
+a rebuild. **Always Allow** can therefore prompt again for the rebuilt helper or
+for its other Keychain item. The unchanged candidate restarted without another
+prompt. Consistent certificate-based signing across updates remains a packaging
+follow-up. Background/suspension, physical Pencil input and signed distribution
+remain separate checks.
