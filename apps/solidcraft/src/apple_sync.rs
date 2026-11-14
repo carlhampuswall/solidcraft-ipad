@@ -573,7 +573,11 @@ impl AppleSync {
                         }
                     });
                 }
-                if !self.status.is_empty() {
+                if self.stale_copy {
+                    // Connection status may change while the working copy remains blocked.
+                    ui.label(app.tr("ui.sync.stale_copy"));
+                }
+                if !self.status.is_empty() && (!self.stale_copy || self.status != "ui.sync.stale_copy") {
                     ui.label(app.tr(&self.status));
                 }
                 if ui.button(app.tr("ui.sync.disable")).clicked() {

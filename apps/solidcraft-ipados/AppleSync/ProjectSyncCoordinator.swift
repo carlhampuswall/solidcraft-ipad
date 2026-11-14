@@ -45,6 +45,7 @@ final class ProjectSyncCoordinator {
     private var editor: UUID?
     private var granting: UUID?
     private var requesting: UUID?
+    private var retiredRequests: [UUID] = []
     private var requestDeadline = Date.distantPast
     private var loading = Set<UUID>()
     private var cloud: URL?
@@ -233,6 +234,7 @@ final class ProjectSyncCoordinator {
             self.queue.asyncAfter(deadline: .now() + 30) {
                 guard !self.stopped, self.generation == token, self.project == project,
                       self.requesting == request else { return }
+                self.retireRequest(request)
                 self.requesting = nil
                 self.onEvent?(.failed("ui.sync.reload_failed"))
             }
@@ -390,19 +392,48 @@ final class ProjectSyncCoordinator {
             }
         case "request":
             guard let requestedProject = message.project, let request = message.request, let peer else { throw Failure.protocolError }
+            guard !blockedProjects.contains(requestedProject), activeIncoming == nil, incoming.isEmpty,
+                  loading.isEmpty, granting == nil else {
+                send(Control(kind: "deny", project: requestedProject, request: request))
+                return
+            }
             // A closed design has no outstanding UI edits. Its last owner can
             // hand over the durable checkpoint without changing the open design.
             if requestedProject != project {
                 if !persistedViewer(requestedProject), let head = try store.head(projectID: requestedProject) {
-                    try persistAccess(projectID: requestedProject, editing: false)
-                    remoteEditors[requestedProject] = peer
-                    sendArchive(head)
-                    send(Control(kind: "grant", project: requestedProject, revision: head.id, request: request, editor: peer))
+                    do { try grantCheckpoint(head, request: request, to: peer) }
+                    catch {
+                        send(Control(kind: "deny", project: requestedProject, request: request))
+                        throw error
+                    }
                 } else { send(Control(kind: "deny", project: requestedProject, request: request)) }
                 return
             }
-            guard editor == deviceID, granting == nil, !applying else {
-                send(Control(kind: "deny", project: requestedProject, request: request))
+            if editor != deviceID {
+                // Reconnect never promotes a persisted viewer. An explicit Edit
+                // here request may recover a pair with no owner, using only the
+                // chosen durable revision and the destination's real reload ack.
+                guard editor == nil || editor == peer,
+                      let head = try store.head(projectID: requestedProject) else {
+                    send(Control(kind: "deny", project: requestedProject, request: request))
+                    return
+                }
+                if let localRequest = requesting {
+                    // Simultaneous requests choose one winner independently on
+                    // both devices. The losing request can never accept a late
+                    // grant after it has granted ownership to the winner.
+                    guard peer.uuidString < deviceID.uuidString else {
+                        send(Control(kind: "deny", project: requestedProject, request: request))
+                        return
+                    }
+                    retireRequest(localRequest)
+                    requesting = nil
+                }
+                do { try grantCheckpoint(head, request: request, to: peer) }
+                catch {
+                    send(Control(kind: "deny", project: requestedProject, request: request))
+                    throw error
+                }
                 return
             }
             granting = request
@@ -413,29 +444,51 @@ final class ProjectSyncCoordinator {
                     self.send(Control(kind: "deny", project: requestedProject, request: request))
                     return
                 }
-                self.editor = peer; self.access(false)
                 do {
                     guard let project = self.project, let head = try self.store.head(projectID: project) else { throw Failure.protocolError }
-                    self.sendArchive(head)
-                    self.send(Control(kind: "grant", project: project, revision: head.id, request: request, editor: peer))
+                    try self.grantCheckpoint(head, request: request, to: peer)
                 } catch {
                     self.send(Control(kind: "deny", project: requestedProject, request: request))
+                    if self.editor == self.deviceID { self.access(true) }
                     self.fail(error)
                 }
                 self.granting = nil
             }
         case "grant":
+            if let request = message.request, retiredRequests.contains(request) { return }
             guard message.project == project, message.request == requesting,
                   message.editor == deviceID, let revision = message.revision,
                   project != nil else { throw Failure.protocolError }
             // The host must finish loading the preceding checkpoint first.
             completeGrant(message, revision: revision)
         case "deny":
+            if let request = message.request, retiredRequests.contains(request) { return }
             guard message.project == project, message.request == requesting else { throw Failure.protocolError }
+            if let request = requesting { retireRequest(request) }
             requesting = nil
             onEvent?(.failed("ui.sync.checkpoint_failed"))
         default: throw Failure.protocolError
         }
+    }
+
+    /// Revocation must be durable before publishing the grant. A crash or a
+    /// denied filesystem write cannot leave this device reopening as an editor
+    /// after it has authorized the other device to edit.
+    private func grantCheckpoint(_ head: ProjectSyncRevision, request: UUID, to peer: UUID) throws {
+        try persistAccess(projectID: head.projectID, editing: false)
+        if head.projectID == project {
+            editor = peer
+            onEvent?(.accessChanged(false))
+        }
+        if remoteEditors[head.projectID] != nil || remoteEditors.count < 4096 { remoteEditors[head.projectID] = peer }
+        sendArchive(head)
+        send(Control(kind: "grant", project: head.projectID, revision: head.id, request: request, editor: peer))
+    }
+
+    private func retireRequest(_ request: UUID) {
+        guard !retiredRequests.contains(request) else { return }
+        if retiredRequests.count >= 32 { retiredRequests.removeFirst() }
+        retiredRequests.append(request)
     }
 
     /// The active item owns the checkpoint/reload acknowledgement until it
@@ -541,6 +594,7 @@ final class ProjectSyncCoordinator {
         guard loadedRevision == revision else {
             onEvent?(.failed("ui.sync.reload_failed")); return
         }
+        if let request = requesting { retireRequest(request) }
         requesting = nil; editor = deviceID; access(true)
         send(Control(kind: "open", project: project, editor: deviceID))
     }
@@ -630,7 +684,12 @@ final class ProjectSyncCoordinator {
         let file = store.root.appendingPathComponent("viewer-" + projectID.uuidString)
         if editing {
             if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
-        } else { try Data().write(to: file, options: .atomic) }
+        } else {
+            try Data().write(to: file, options: .atomic)
+            let output = try FileHandle(forWritingTo: file)
+            defer { try? output.close() }
+            try output.synchronize()
+        }
     }
     private func persistBlocked(projectID: UUID, blocked: Bool) throws {
         let file = store.root.appendingPathComponent("blocked-" + projectID.uuidString)

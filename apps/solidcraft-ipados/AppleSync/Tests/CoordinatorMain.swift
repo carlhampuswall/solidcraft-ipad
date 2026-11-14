@@ -8,14 +8,25 @@ private final class TestSyncTransport: ProjectSyncTransport {
     var pairingKeys: [Data] = []
     var connections: [UUID] = []
     var stops = 0
+    var holdOutgoing = false
+    var heldMessages: [Data] = []
 
     func start(pairingKey: Data, deviceID: UUID, displayName: String) throws { pairingKeys.append(pairingKey) }
     func connect(to peerID: UUID) { connections.append(peerID) }
     func stop() { stops += 1 }
     func send(_ payload: Data, completion: @escaping (Result<Void, Error>) -> Void) {
         transmitted.append(payload)
+        if holdOutgoing { heldMessages.append(payload); completion(.success(())); return }
         if let remote, let queue = remote.queue { queue.async { remote.onEvent?(.message(payload)) } }
         completion(.success(()))
+    }
+    func releaseMessages() {
+        holdOutgoing = false
+        let messages = heldMessages
+        heldMessages.removeAll()
+        if let remote, let queue = remote.queue {
+            for payload in messages { queue.async { remote.onEvent?(.message(payload)) } }
+        }
     }
     func emit(_ event: ProjectSyncNetwork.Event) { queue?.async { self.onEvent?(event) } }
 }
@@ -37,6 +48,7 @@ private final class TestSyncHost {
     var loadCompletion: ((Bool) -> Void)?
     var becameEditor: DispatchSemaphore?
     var receivedSignal: DispatchSemaphore?
+    var accessObserved: ((Bool) -> Void)?
 
     init(root: URL, deviceID: UUID, project: UUID) throws {
         self.root = root
@@ -53,6 +65,7 @@ private final class TestSyncHost {
         switch event {
         case .accessChanged(let editable):
             self.editable = editable
+            accessObserved?(editable)
             if editable { becameEditor?.signal() }
         case .failed(let error): failures.append(error)
         case .peers(let peers): self.peers = peers
@@ -307,6 +320,142 @@ struct ProjectSyncCoordinatorTests {
         }
         drain(paired)
         try require(paired.coordinator.queue.sync { paired.transport.pairingKeys.last == Data(repeating: 0x47, count: 32) }, "A late cloud scan must not undo manual pairing")
+        try recoverOwnerlessPair(directory: directory, firstID: firstID, secondID: secondID)
         print("PASS sync coordinator: deterministic owner, snapshot exchange, checkpointed handoff, reload acknowledgement, hostile controls, explicit offline editing, serialized reloads, stopped callbacks")
+    }
+
+    private static func viewerPair(directory: URL, firstID: UUID, secondID: UUID, project: UUID,
+                                   seed: Bool = true, blockedFirst: Bool = false) throws -> (TestSyncHost, TestSyncHost) {
+        let firstRoot = directory.appendingPathComponent("first"), secondRoot = directory.appendingPathComponent("second")
+        for root in [firstRoot, secondRoot] {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try Data().write(to: root.appendingPathComponent("viewer-" + project.uuidString))
+        }
+        if seed {
+            let store = try ProjectSyncStore(root: firstRoot)
+            let revision = try store.publish(projectID: project, name: "Recovered part", payload: Data("explicitly selected recovery".utf8))
+            let archive = try store.archive(revisionID: revision.id, projectID: project)
+            let other = try ProjectSyncStore(root: secondRoot)
+            _ = try other.ingest(archive)
+            // Recovery selects a head while preserving other branches. Their
+            // presence cannot permanently prevent an explicit handoff.
+            let branch = try ProjectSyncStore(root: directory.appendingPathComponent("branch"))
+            let conflict = try branch.publish(projectID: project, name: "Other branch", payload: Data("preserved conflict".utf8))
+            let conflictArchive = try branch.archive(revisionID: conflict.id, projectID: project)
+            _ = try store.ingest(conflictArchive); _ = try other.ingest(conflictArchive)
+        }
+        if blockedFirst { try Data().write(to: firstRoot.appendingPathComponent("blocked-" + project.uuidString)) }
+        let first = try TestSyncHost(root: firstRoot, deviceID: firstID, project: project)
+        let second = try TestSyncHost(root: secondRoot, deviceID: secondID, project: project)
+        drain(first, second)
+        first.transport.remote = second.transport; second.transport.remote = first.transport
+        first.transport.emit(.connected(secondID)); second.transport.emit(.connected(firstID))
+        drain(first, second)
+        try require(!first.coordinator.queue.sync { first.editable } && !second.coordinator.queue.sync { second.editable },
+                    "Reconnecting persisted viewers must not automatically choose an editor")
+        return (first, second)
+    }
+
+    private static func recoverOwnerlessPair(directory: URL, firstID: UUID, secondID: UUID) throws {
+        let project = UUID()
+        let (first, second) = try viewerPair(directory: directory.appendingPathComponent("ownerless"), firstID: firstID, secondID: secondID, project: project)
+        defer { first.coordinator.stop(); second.coordinator.stop(); drain(first, second) }
+        let received = DispatchSemaphore(value: 0), becameEditor = DispatchSemaphore(value: 0)
+        second.coordinator.queue.sync {
+            second.withholdLoad = true
+            second.receivedSignal = received
+            second.becameEditor = becameEditor
+        }
+        second.coordinator.requestEditing()
+        try require(received.wait(timeout: .now() + 3) == .success, "Explicit takeover must deliver the chosen durable recovery")
+        drain(first, second)
+        try require(!first.coordinator.queue.sync { first.editable } && !second.coordinator.queue.sync { second.editable },
+                    "Ownerless takeover must await a real model load acknowledgement")
+        try require(first.coordinator.queue.sync { FileManager.default.fileExists(atPath: first.root.appendingPathComponent("viewer-" + project.uuidString).path) },
+                    "Grant source must durably remain a viewer before the destination can edit")
+
+        // Crash before acknowledging the destination load. Both instances must
+        // still reopen locked; a later explicit request can retry the snapshot.
+        first.coordinator.stop(); second.coordinator.stop(); drain(first, second)
+        let reopenedFirst = try TestSyncHost(root: first.root, deviceID: firstID, project: project)
+        let reopenedSecond = try TestSyncHost(root: second.root, deviceID: secondID, project: project)
+        defer { reopenedFirst.coordinator.stop(); reopenedSecond.coordinator.stop(); drain(reopenedFirst, reopenedSecond) }
+        drain(reopenedFirst, reopenedSecond)
+        try require(!reopenedFirst.coordinator.queue.sync { reopenedFirst.editable } && !reopenedSecond.coordinator.queue.sync { reopenedSecond.editable },
+                    "A crash during recovery handoff must not reopen either side as an editor")
+        reopenedFirst.transport.remote = reopenedSecond.transport; reopenedSecond.transport.remote = reopenedFirst.transport
+        reopenedFirst.transport.emit(.connected(secondID)); reopenedSecond.transport.emit(.connected(firstID))
+        drain(reopenedFirst, reopenedSecond)
+        let recoveredEditor = DispatchSemaphore(value: 0)
+        reopenedSecond.coordinator.queue.sync { reopenedSecond.becameEditor = recoveredEditor }
+        reopenedSecond.coordinator.requestEditing()
+        try require(recoveredEditor.wait(timeout: .now() + 3) == .success, "Explicit retry after crash must reload the durable head and acquire editing")
+        drain(reopenedFirst, reopenedSecond)
+        try require(!reopenedFirst.coordinator.queue.sync { reopenedFirst.editable } && reopenedSecond.coordinator.queue.sync { reopenedSecond.editable },
+                    "Retried ownerless recovery must leave exactly one editor")
+        let conflicts = try ProjectSyncStore(root: reopenedSecond.root).conflicts(projectID: project)
+        try require(!conflicts.isEmpty, "Explicit ownerless handoff must preserve recovery conflict branches")
+
+        let concurrentProject = UUID()
+        let (low, high) = try viewerPair(directory: directory.appendingPathComponent("concurrent-ownerless"), firstID: firstID, secondID: secondID, project: concurrentProject)
+        defer { low.coordinator.stop(); high.coordinator.stop(); drain(low, high) }
+        let ownershipLock = NSLock()
+        var ownership: [UUID: Bool] = [firstID: false, secondID: false]
+        var twoEditors = false
+        for (host, id) in [(low, firstID), (high, secondID)] {
+            host.coordinator.queue.sync {
+                host.accessObserved = { editing in
+                    ownershipLock.lock()
+                    ownership[id] = editing
+                    if ownership.values.filter({ $0 }).count > 1 { twoEditors = true }
+                    ownershipLock.unlock()
+                }
+                host.transport.holdOutgoing = true
+            }
+        }
+        let winner = DispatchSemaphore(value: 0)
+        low.coordinator.queue.sync { low.becameEditor = winner }
+        low.coordinator.requestEditing(); high.coordinator.requestEditing()
+        drain(low, high)
+        low.coordinator.queue.sync { low.transport.releaseMessages() }
+        high.coordinator.queue.sync { high.transport.releaseMessages() }
+        try require(winner.wait(timeout: .now() + 3) == .success, "Simultaneous explicit requests must choose the lower device UUID")
+        drain(low, high)
+        ownershipLock.lock(); let violated = twoEditors; ownershipLock.unlock()
+        try require(!violated && low.coordinator.queue.sync { low.editable } && !high.coordinator.queue.sync { high.editable },
+                    "Crossed requests must never enable two editors, including late deny/grant messages")
+
+        let deniedProject = UUID()
+        let (deniedSource, deniedTarget) = try viewerPair(directory: directory.appendingPathComponent("denied-ownerless"), firstID: firstID, secondID: secondID, project: deniedProject)
+        defer { deniedSource.coordinator.stop(); deniedTarget.coordinator.stop(); drain(deniedSource, deniedTarget) }
+        let marker = deniedSource.root.appendingPathComponent("viewer-" + deniedProject.uuidString)
+        try FileManager.default.removeItem(at: marker)
+        try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: false)
+        deniedTarget.coordinator.requestEditing(); drain(deniedSource, deniedTarget)
+        try require(deniedTarget.coordinator.queue.sync { deniedTarget.received.isEmpty && !deniedTarget.editable },
+                    "Failed durable revocation must deny recovery before any snapshot or editing grant")
+        try FileManager.default.removeItem(at: marker)
+        try Data().write(to: marker)
+        let retry = DispatchSemaphore(value: 0)
+        deniedTarget.coordinator.queue.sync { deniedTarget.becameEditor = retry }
+        deniedTarget.coordinator.requestEditing()
+        try require(retry.wait(timeout: .now() + 3) == .success, "Denied durable revocation must allow an immediate repaired retry")
+        drain(deniedSource, deniedTarget)
+        let ownerMarker = deniedTarget.root.appendingPathComponent("viewer-" + deniedProject.uuidString)
+        try FileManager.default.createDirectory(at: ownerMarker, withIntermediateDirectories: false)
+        deniedSource.coordinator.requestEditing(); drain(deniedSource, deniedTarget)
+        try require(deniedTarget.coordinator.queue.sync { deniedTarget.editable } && !deniedSource.coordinator.queue.sync { deniedSource.editable },
+                    "An existing owner must regain its host gate after durable revocation fails, without granting the viewer")
+
+        for (suffix, seed, blocked) in [("missing", false, false), ("blocked", true, true)] {
+            let deniedID = UUID()
+            let (source, target) = try viewerPair(directory: directory.appendingPathComponent(suffix + "-ownerless"), firstID: firstID, secondID: secondID,
+                                                   project: deniedID, seed: seed, blockedFirst: blocked)
+            target.coordinator.requestEditing(); drain(source, target)
+            try require(!source.coordinator.queue.sync { source.editable } && !target.coordinator.queue.sync { target.editable },
+                        "A missing or unaccepted source head must not grant ownerless editing")
+            source.coordinator.stop(); target.coordinator.stop(); drain(source, target)
+        }
+        print("PASS ownerless recovery: explicit request only, durable chosen head, conflicts retained, load acknowledgement, crash retry, crossed requests and denied revocation")
     }
 }

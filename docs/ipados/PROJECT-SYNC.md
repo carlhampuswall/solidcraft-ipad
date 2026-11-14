@@ -50,6 +50,11 @@ committed state and send that revision. Editing is granted only after the other
 host acknowledges loading that checkpoint. A failed save, failed load or dropped
 connection must not grant both devices editing rights.
 
+If both devices remain viewers after recovery or a restart, **Edit here** can
+request the selected saved revision from the other viewer. Reconnection alone
+never grants editing. Simultaneous requests choose one editor deterministically;
+the receiving host must still acknowledge loading the revision.
+
 An engine gate blocks modelling commands and rejects revoked background work;
 the existing engine's file `read_only` option alone does not provide that rule.
 Draft previews are not committed by networking. Finish a draft before switching
@@ -63,6 +68,10 @@ A disconnected viewer remains locked. **Edit offline** explicitly starts local
 editing. If both devices work independently, their revisions are preserved as
 branches. Recovery history allows choosing which revision to continue from while
 disconnected. CAD timelines are not automatically merged.
+
+If devices have selected different historical heads, handoff can remain locked
+rather than choose a branch. Disconnect nearby sync and select the same revision
+through **Recovery history** on both devices before requesting editing again.
 
 ## Delivery and recovery
 
@@ -134,9 +143,20 @@ needs local sockets; restricted sandboxes can deny those services.
 
 Also run the native workspace harness, iPad device-target compilation and the
 affected Rust checks. The engine test suite requires a separate explicit request
-under `TASK-COORDINATION.md`. Physical iPad/Mac handoff, background transitions,
-two-way iCloud propagation and signed distribution remain separate acceptance
-checks; loopback networking or compilation cannot establish those results. Apple
-file metadata has confirmed upload of an initial Mac backup. That single-file
-upload does not establish iPad delivery, automatic pairing or editor handoff;
-those physical-device acceptance checks have not passed yet.
+under `TASK-COORDINATION.md`. Loopback networking or compilation cannot establish
+physical-device results.
+
+Physical acceptance on 2026-11-14 used a separate signed iPad test app and a Mac
+acceptance app, with a disposable project and private iCloud folder. It confirmed
+folder-based pairing without entering a code, saved-state transfer and editor
+handoff in both directions, and rejection of modelling changes on the viewer.
+With nearby pairing disabled on the Mac, archives reached both devices through
+iCloud. Recovery retained both branches of a conflict and opened the selected
+revision. Cloud delivery sometimes took minutes and continued across a relaunch;
+the 15-second scan interval did not imply a 15-second delivery time.
+
+Restart testing also exposed two recovery regressions: desktop reserialization
+changed cache bytes and caused a false stale-copy lock, and two persisted viewers
+could not request ownership while connected. The affected recovery paths require
+a follow-up physical acceptance run after their fixes. Background/suspension,
+physical Pencil input and signed distribution remain separate checks.
