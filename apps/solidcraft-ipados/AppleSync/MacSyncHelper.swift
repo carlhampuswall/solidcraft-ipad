@@ -63,6 +63,9 @@ private final class Runner {
     }
 
     func run() {
+        #if DEBUG
+        projectSyncTrace("helper.runner.start")
+        #endif
         FileHandle.standardInput.readabilityHandler = { [weak self] handle in
             let bytes = handle.availableData
             guard !bytes.isEmpty else { exit(0) }
@@ -102,6 +105,11 @@ private final class Runner {
     }
 
     private func command(_ message: [String: Any]) throws {
+        #if DEBUG
+        let known = ["enable", "pair", "automatic_pairing", "connect", "cloud", "open", "attach", "publish", "ack", "edit", "offline", "projects", "history", "restore", "stop"]
+        let kind = message["command"] as? String ?? "unknown"
+        projectSyncTrace("helper.command.\(known.contains(kind) ? kind : "unknown")")
+        #endif
         switch message["command"] as? String {
         case "enable":
             if try ProjectSyncIdentity.pairingKey() == nil { _ = try ProjectSyncIdentity.generatePairingCode() }
@@ -191,6 +199,12 @@ private final class Runner {
         case "stop": coordinator.stop()
         default: break
         }
+    }
+
+    deinit {
+        #if DEBUG
+        projectSyncTrace("helper.runner.deinit")
+        #endif
     }
 
     private func cloud(_ url: URL) throws {

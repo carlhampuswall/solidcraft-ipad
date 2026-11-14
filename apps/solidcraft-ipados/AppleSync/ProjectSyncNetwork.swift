@@ -110,6 +110,15 @@ final class ProjectSyncNetwork {
             }
             newListener.stateUpdateHandler = { [weak self] state in
                 guard let self, self.generation == token else { return }
+                #if DEBUG
+                switch state {
+                case .failed(let error), .waiting(let error): self.trace("listener.unavailable code=\(Self.errorCode(error))")
+                case .ready: self.trace("listener.ready")
+                case .cancelled: self.trace("listener.cancelled")
+                case .setup: self.trace("listener.setup")
+                @unknown default: self.trace("listener.unknown")
+                }
+                #endif
                 if case .failed(let error) = state { self.onEvent?(.failed(String(describing: error))) }
             }
             newBrowser.browseResultsChangedHandler = { [weak self] results, _ in
@@ -124,10 +133,22 @@ final class ProjectSyncNetwork {
                     self.endpoints[id] = result.endpoint
                     peers.append(Peer(id: id, name: String((record["name"] ?? identifier).prefix(64))))
                 }
+                #if DEBUG
+                self.trace("browse.updated peers=\(peers.count)")
+                #endif
                 self.onEvent?(.peers(peers.sorted { $0.id.uuidString < $1.id.uuidString }))
             }
             newBrowser.stateUpdateHandler = { [weak self] state in
                 guard let self, self.generation == token else { return }
+                #if DEBUG
+                switch state {
+                case .failed(let error), .waiting(let error): self.trace("browser.unavailable code=\(Self.errorCode(error))")
+                case .ready: self.trace("browser.ready")
+                case .cancelled: self.trace("browser.cancelled")
+                case .setup: self.trace("browser.setup")
+                @unknown default: self.trace("browser.unknown")
+                }
+                #endif
                 if case .failed(let error) = state { self.onEvent?(.failed(String(describing: error))) }
             }
             newListener.start(queue: self.queue)
@@ -152,10 +173,34 @@ final class ProjectSyncNetwork {
 
     func connect(to peerID: UUID) {
         queue.async { [weak self] in
-            guard let self, self.active?.peer != peerID,
-                  !self.candidates.values.contains(where: { $0.expectedPeer == peerID }),
-                  let endpoint = self.endpoints[peerID], let params = self.parameters,
-                  self.candidates.count < Self.maximumCandidates else { return }
+            guard let self else { return }
+            #if DEBUG
+            self.trace("connect.request", target: peerID)
+            #endif
+            guard self.active?.peer != peerID else {
+                #if DEBUG
+                self.trace("connect.skip.active", target: peerID)
+                #endif
+                return
+            }
+            guard !self.candidates.values.contains(where: { $0.expectedPeer == peerID }) else {
+                #if DEBUG
+                self.trace("connect.skip.pending", target: peerID)
+                #endif
+                return
+            }
+            guard let endpoint = self.endpoints[peerID] else {
+                #if DEBUG
+                self.trace("connect.skip.no-endpoint", target: peerID)
+                #endif
+                return
+            }
+            guard let params = self.parameters, self.candidates.count < Self.maximumCandidates else {
+                #if DEBUG
+                self.trace("connect.skip.unconfigured-or-full", target: peerID)
+                #endif
+                return
+            }
             let connection = NWConnection(to: endpoint, using: params)
             self.attach(Link(connection, outgoing: true, expectedPeer: peerID), token: self.generation)
         }
@@ -181,6 +226,9 @@ final class ProjectSyncNetwork {
         candidates[link.id] = link
         link.connection.stateUpdateHandler = { [weak self, weak link] state in
             guard let self, let link, self.generation == token, self.candidates[link.id] != nil else { return }
+            #if DEBUG
+            self.trace("connection.\(Self.stateName(state))", target: link.expectedPeer ?? link.peer)
+            #endif
             switch state {
             case .ready:
                 guard let deviceID = self.deviceID else { self.discard(link, error: Failure.stopped); return }
@@ -291,6 +339,10 @@ final class ProjectSyncNetwork {
 
     private func discard(_ link: Link, error: Error, report: Bool = true) {
         guard candidates.removeValue(forKey: link.id) != nil else { return }
+        #if DEBUG
+        let reason = (error as? NWError).map(Self.errorCode) ?? (error as? Failure).map { String(describing: $0) } ?? "other"
+        trace("connection.discard reason=\(reason) report=\(report)", target: link.expectedPeer ?? link.peer)
+        #endif
         link.connection.stateUpdateHandler = nil
         link.connection.cancel()
         let sends = link.sends
@@ -301,4 +353,39 @@ final class ProjectSyncNetwork {
             if report { onEvent?(.disconnected) }
         } else if report { onEvent?(.failed(String(describing: error))) }
     }
+
+    #if DEBUG
+    private func trace(_ stage: String, target: UUID? = nil) {
+        let none = "none"
+        let endpoints = endpoints.keys.map(\.uuidString).sorted().joined(separator: ",")
+        let links = candidates.values.sorted { $0.id.uuidString < $1.id.uuidString }.map {
+            "\($0.id.uuidString):expected=\($0.expectedPeer?.uuidString ?? none):peer=\($0.peer?.uuidString ?? none)" +
+                ":ready=\($0.ready):outgoing=\($0.outgoing):state=\(Self.stateName($0.connection.state))"
+        }.joined(separator: ",")
+        projectSyncTrace("network.\(stage) local=\(deviceID?.uuidString ?? none) target=\(target?.uuidString ?? none)" +
+            " configured=\(parameters != nil) active=\(active?.peer?.uuidString ?? none)" +
+            " endpoints=[\(endpoints)] candidates=[\(links)]")
+    }
+
+    private static func stateName(_ state: NWConnection.State) -> String {
+        switch state {
+        case .setup: return "setup"
+        case .preparing: return "preparing"
+        case .ready: return "ready"
+        case .waiting(let error): return "waiting.\(errorCode(error))"
+        case .failed(let error): return "failed.\(errorCode(error))"
+        case .cancelled: return "cancelled"
+        @unknown default: return "unknown"
+        }
+    }
+
+    private static func errorCode(_ error: NWError) -> String {
+        switch error {
+        case .posix(let code): return "posix.\(code.rawValue)"
+        case .dns(let code): return "dns.\(code)"
+        case .tls(let code): return "tls.\(code)"
+        default: return "other"
+        }
+    }
+    #endif
 }

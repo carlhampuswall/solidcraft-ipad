@@ -157,7 +157,8 @@ enum ProjectSyncIdentity {
 #if DEBUG
 /// Opt-in production-path diagnostics. Never includes keys or bookmark data.
 func projectSyncTrace(_ stage: String) {
-    guard ProcessInfo.processInfo.arguments.contains("--project-sync-trace") else { return }
+    guard ProcessInfo.processInfo.arguments.contains("--project-sync-trace") ||
+            ProcessInfo.processInfo.environment["SOLIDCRAFT_PROJECT_SYNC_TRACE"] == "1" else { return }
     NSLog("SolidCraftSync: %@", stage)
 }
 #endif

@@ -256,7 +256,24 @@ struct ProjectSyncCoordinatorTests {
         cloudHost.coordinator.queue.sync { cloudHost.withholdLoad = true; cloudHost.receivedSignal = cloudSignal }
         cloudHost.coordinator.setCloudDirectory(cloudFolder)
         try require(cloudSignal.wait(timeout: .now() + 3) == .success, "Cloud revision must reach its host before restart")
+        // A provider pass is now waiting for the host load acknowledgement.
+        // Stable Bonjour results must not be required to retry a failed nearby
+        // connection, and maintenance must leave the destination read-only.
+        let retryPeer = UUID()
+        cloudHost.coordinator.connect(peerID: retryPeer); drain(cloudHost)
+        let beforeRetry = cloudHost.coordinator.queue.sync { cloudHost.transport.connections.count }
+        cloudHost.transport.emit(.failed("test connection failure")); drain(cloudHost)
+        cloudHost.coordinator.queue.sync { cloudHost.coordinator.serviceTick() }
+        drain(cloudHost)
+        try require(cloudHost.coordinator.queue.sync {
+            cloudHost.transport.connections.count > beforeRetry && cloudHost.transport.connections.last == retryPeer &&
+                cloudHost.received.count == 1 && cloudHost.loadCompletion != nil && !cloudHost.editable
+        }, "Periodic maintenance must retry the chosen nearby peer while a cloud reload awaits acknowledgement, without granting editing")
         cloudHost.coordinator.stop(); drain(cloudHost)
+        let stoppedRetries = cloudHost.coordinator.queue.sync { cloudHost.transport.connections.count }
+        cloudHost.coordinator.queue.sync { cloudHost.coordinator.serviceTick() }
+        try require(cloudHost.coordinator.queue.sync { cloudHost.transport.connections.count == stoppedRetries },
+                    "Stopped maintenance must not restart nearby connection attempts")
         let secondCloud = try cloudSource.publish(projectID: cloudProject, name: "Cloud part", payload: Data("cloud second".utf8))
         guard let secondCloudFile = try cloudSource.archiveURLs().first(where: { $0.deletingPathExtension().lastPathComponent == secondCloud.id.uuidString }) else { throw CheckError.failed("Missing second cloud archive") }
         try ProjectSyncStore.copyCloudArchive(from: secondCloudFile, to: cloudFolder)

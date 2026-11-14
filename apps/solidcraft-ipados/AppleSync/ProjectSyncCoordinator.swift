@@ -297,6 +297,18 @@ final class ProjectSyncCoordinator {
 
     private func networkEvent(_ event: ProjectSyncNetwork.Event) {
         guard !stopped else { return }
+        #if DEBUG
+        let stage: String
+        switch event {
+        case .peers: stage = "network.peers"
+        case .connected: stage = "network.connected"
+        case .disconnected: stage = "network.disconnected"
+        case .failed: stage = "network.failed"
+        case .message: stage = "network.message"
+        }
+        projectSyncTrace(safeState(stage))
+        defer { projectSyncTrace(safeState(stage + ".complete")) }
+        #endif
         switch event {
         case .peers(let peers):
             nearbyPeers = peers
@@ -715,9 +727,34 @@ final class ProjectSyncCoordinator {
         guard timer == nil, !stopped else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 2, repeating: 15)
-        timer.setEventHandler { [weak self] in self?.syncCloud() }
+        timer.setEventHandler { [weak self] in self?.serviceTick() }
         self.timer = timer; timer.resume()
     }
+
+    /// Runs on the coordinator queue. Nearby reconnection must not depend on a
+    /// provider download or a cloud revision waiting for its host acknowledgement.
+    func serviceTick() {
+        #if DEBUG
+        projectSyncTrace(safeState("tick"))
+        #endif
+        guard !stopped else { return }
+        if peer == nil, let selectedPeer { network.connect(to: selectedPeer) }
+        syncCloud()
+    }
+
+    #if DEBUG
+    private func safeState(_ stage: String) -> String {
+        let none = "none"
+        let nearby = nearbyPeers.map { $0.id.uuidString }.sorted().joined(separator: ",")
+        return "coordinator.\(stage) stopped=\(stopped) generation=\(generation.uuidString)" +
+            " peer=\(peer?.uuidString ?? none) selected=\(selectedPeer?.uuidString ?? none)" +
+            " nearby=[\(nearby)] cloudPeers=\(cloudPeers.count) transportConfigured=\(transportPairingKey != nil)" +
+            " cloudBusy=\(cloudBusy) cloudPass=\(cloudPass?.uuidString ?? none)" +
+            " incoming=\(activeIncoming?.revision.id.uuidString ?? none) pending=\(incoming.count)" +
+            " applying=\(applying) loading=\(loading.count) requesting=\(requesting != nil) granting=\(granting != nil)" +
+            " project=\(project?.uuidString ?? none) editor=\(editor?.uuidString ?? none)"
+    }
+    #endif
 
     private func syncCloud() {
         guard !cloudBusy, let cloud, !stopped else { return }
