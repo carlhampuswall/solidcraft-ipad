@@ -8,9 +8,10 @@ Swift/FFI exceptions: `docs/ipados/ARCHITECTURE.md` and scoped AGENTS.md files.
 Shared `develop`, no build lock; batch checks: [TASK-COORDINATION.md](docs/ipados/TASK-COORDINATION.md).
 
 ## Start
-See ROADMAP.md, CONTRIBUTING.md and issues labelled `help wanted`, `good first issue`, `needs-triage`. Architecture: `docs/architecture.md`. Ask when a decision changes what users see.
+See ROADMAP.md, CONTRIBUTING.md, `help wanted`/`good first issue`/`needs-triage` issues and `docs/architecture.md`. Ask about user-visible decisions.
 
 ## Hard rules
+- New platform integrations need maintainer approval: `skills/solidcraft-packaging/SKILL.md`.
 - Independent: never copy another product's code, icons, text or templates; never drive or take data from commercial CAD. `skills/solidcraft-ground-rules/SKILL.md`.
 - No GPL/LGPL/AGPL code, not even reading it (OpenCASCADE, FreeCAD, SolveSpace, CadQuery, LibreCAD, QCAD): `cargo xtask licences --check`.
 - Every asset is original or openly licensed with a row in ATTRIBUTION.md; read `assets/AGENTS.md` before icon work: `cargo xtask assets`, `cargo xtask icons`.
@@ -22,7 +23,7 @@ See ROADMAP.md, CONTRIBUTING.md and issues labelled `help wanted`, `good first i
 - One outer UI container, one camera path (`navigation::handle`), colours from theme tokens: `cargo xtask ui-containers`.
 - Application code is Rust only and builds for wasm: `cargo xtask wasm`, `cargo xtask web-offline-test`.
 - The product name is SolidCraft; the old name lives in `docs/compatibility.md`.
-- Sorted lists (message catalogs, `mod` lines, languages) stay sorted: `cargo xtask lists`. Never edit generated files (`docs/features.md`, `THIRD-PARTY-LICENSES.txt`) in a PR.
+- Lists (message catalogs, `mod` lines, languages) stay sorted: `cargo xtask lists`. Never edit generated files (`docs/features.md`, `THIRD-PARTY-LICENSES.txt`) in a PR.
 - A design-format change is ONE new file in `crates/doc/src/format/pending/`: `scripts/test-format-pending.sh`.
 - A command has I/O schemas (soon required; `crates/engine/src/schema/unconverted.txt` only shrinks): `skills/solidcraft-commands/SKILL.md`.
 - New UI strings go in `assets/locales/pending/<slug>.json`, ATTRIBUTION rows in `attribution/pending/<slug>.md`: `cargo xtask lists`.
@@ -30,7 +31,7 @@ See ROADMAP.md, CONTRIBUTING.md and issues labelled `help wanted`, `good first i
 - Put regressions in the existing area test file (#3226).
 - Look at open PRs first, claim with a draft PR (lowest number wins), one topic per PR: `skills/solidcraft-contributing/SKILL.md`.
 - Write PR titles and openings for readers new to the issue.
-- Use English in code, comments, commits and docs. Parallelize independent work: `skills/solidcraft-contributing/SKILL.md` ("Working as an agent").
+- Use English and parallelize independent work: `skills/solidcraft-contributing/SKILL.md`.
 - Show observable changes with real screenshots or a recording, captured yourself.
 - Local checks: TASK-COORDINATION.md; upstream/main/releases need full CI. Never switch branches mid-check. `cargo xtask skills` checks routing.
 
