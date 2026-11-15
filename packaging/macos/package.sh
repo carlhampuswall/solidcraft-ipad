@@ -169,15 +169,6 @@ done
 echo "==> assembling $APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$WORK/bin/solidcraft" "$APP/Contents/MacOS/SolidCraft"
-# Compile the Apple-services helper for every architecture shipped in this app.
-sync_inputs=()
-for target in "${TARGETS[@]}"; do
-  arch="${target%%-*}"
-  sync_helper="$WORK/bin/sync-$arch"
-  "$ROOT/apps/solidcraft-ipados/scripts/build-sync-helper.sh" "$sync_helper" "$arch"
-  sync_inputs+=("$sync_helper")
-done
-lipo -create -output "$APP/Contents/MacOS/solidcraft-sync-helper" "${sync_inputs[@]}"
 # solidcraft-cli next to the app, as every other package has it: the agent chat starts it as the
 # agent's MCP server (`solidcraft-cli mcp --connect`) and looks for it beside the running program.
 cp "$WORK/bin/solidcraft-cli" "$APP/Contents/MacOS/solidcraft-cli"
@@ -194,7 +185,6 @@ printf 'APPL????' >"$APP/Contents/PkgInfo"
 # unsigned helper in Contents/MacOS. The entitlements go on the bundle (they apply to the main
 # executable): the 3D mouse driver is loaded by the app, not by the CLI.
 sign_code "$APP/Contents/MacOS/solidcraft-cli" "$MACOS_BUNDLE_ID.cli"
-sign_code "$APP/Contents/MacOS/solidcraft-sync-helper" "$MACOS_BUNDLE_ID.sync"
 sign_code "$APP" "" "$SCRIPT_DIR/entitlements.plist"
 codesign --verify --strict --deep --verbose=2 "$APP"
 if [ -n "$SIGN_IDENTITY" ]; then

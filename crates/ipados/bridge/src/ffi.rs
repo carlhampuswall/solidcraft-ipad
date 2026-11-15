@@ -114,9 +114,6 @@ enum Request {
         #[serde(default)]
         repair: bool,
     },
-    SyncAccess {
-        editing: bool,
-    },
     SaveDocument {
         path: Option<String>,
         #[serde(default)]
@@ -539,10 +536,6 @@ impl Entry {
             }
             request => (request, false),
         };
-        if let Request::SyncAccess { editing } = request {
-            self.adapter.lock().map_err(|_| error("lock", "engine lock poisoned"))?.set_sync_editing(editing);
-            return Ok(json!({"editing":editing}));
-        }
         if let Request::SaveDocument { path, only_if_dirty } = request {
             // Persist only the authoritative document. Autosave must not cancel
             // a Pencil contact, numeric draft or provisional modelling scene.

@@ -5,16 +5,6 @@ existing Rust GPU renderer on a native CAMetalLayer. Minimum deployment: iPadOS 
 Everything needed to create/evaluate/display the proof is local; no WebView,
 network engine, copied CAD modules or second kernel is involved.
 
-## Apple project sync
-
-The 2026-11-13 user request extends native file services to the small shared
-`apps/solidcraft-ipados/AppleSync` adapter and its macOS helper. Foundation,
-Network, Security and CryptoKit provide revision archives, authenticated nearby
-transport, scoped iCloud-folder access and pairing identity. The desktop UI
-remains Rust. CAD interpretation, evaluation, commands and rendering remain in
-the existing engine. Sync metadata is outside the native design format.
-See [PROJECT-SYNC.md](PROJECT-SYNC.md) for setup, handoff, limits and verification.
-
 ## Evidence and tradeoffs
 
 The lockfile contains egui/eframe/egui-winit 0.36.2, winit 0.30.13, wgpu 30.0.1,

@@ -520,31 +520,6 @@ fn event(source: InputSource, phase: InputPhase, id: u64, p: [f64; 2], time: f64
 }
 
 #[test]
-fn sync_viewer_blocks_modelling_keeps_checkpoint_saves_and_survives_document_reload() {
-    let directory = std::env::temp_dir().join(format!(
-        "solidcraft-sync-gate-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&directory).unwrap();
-    let file = directory.join("Shared.solidcraft");
-    let mut adapter = SessionAdapter::new();
-    adapter.execute("file.new", json!({"name":"Shared"})).unwrap();
-    adapter.set_sync_editing(false);
-    let document = adapter.session.doc.clone();
-    assert!(adapter.execute("solid.box", json!({"length":10,"width":20,"height":30})).is_err());
-    assert!(std::sync::Arc::ptr_eq(&document, &adapter.session.doc));
-    adapter.execute("select.clear", json!({})).unwrap();
-    adapter.execute("file.save_as", json!({"path":file})).unwrap();
-    adapter.replace_document(Some(file.to_str().unwrap()), "Shared", file.to_str().unwrap()).unwrap();
-    assert!(!adapter.session.sync_editing(), "a received checkpoint must not grant editing");
-    assert!(adapter.execute("solid.box", json!({"length":10,"width":20,"height":30})).is_err());
-    adapter.set_sync_editing(true);
-    adapter.execute("solid.box", json!({"length":10,"width":20,"height":30})).unwrap();
-    std::fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
 fn projects_round_trip_native_step_and_failed_replacements_preserve_the_live_design() {
     let directory = std::env::temp_dir().join(format!(
         "solidcraft-projects-{}-{}",

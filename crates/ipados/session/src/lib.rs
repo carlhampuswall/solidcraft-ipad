@@ -150,11 +150,6 @@ impl SessionAdapter {
         !self.session.doc.links.is_empty() && self.session.active_sketch.is_none() && self.session.redo.is_empty()
     }
 
-    /// Platform-only edit ownership; never stored in a design document.
-    pub fn set_sync_editing(&mut self, editing: bool) {
-        self.session.set_sync_editing(editing);
-    }
-
     pub fn is_dirty(&self) -> bool {
         self.session.is_dirty()
     }
@@ -260,7 +255,6 @@ impl SessionAdapter {
         if saved.changed {
             snapshot = candidate.snapshot_checked(validation)?;
         }
-        candidate.session.set_sync_editing(self.session.sync_editing());
         self.session = candidate.session;
         self.geometry_revision = revision;
         self.workspace_cache = None;

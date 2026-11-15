@@ -47,8 +47,3 @@ exclusion, corrupt preferences and default-tool upgrades. Debug launch argument
 addition and cancellation paths on both bars, restores the original preferences,
 and writes `quick-access-check.json` plus `quick-access-*.png` captures in Documents.
 That diagnostic uses synthetic calls; physical contact delivery is separate.
-
-## Project sync
-
-The Projects menu includes opt-in **Project sync** for a paired Mac and an
-iCloud Drive backup folder. See [setup and handoff](../../docs/ipados/PROJECT-SYNC.md).

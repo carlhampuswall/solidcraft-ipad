@@ -514,10 +514,6 @@ pub struct Session {
     /// Opened read-only (`doc.open {read_only}`, the "open elsewhere" notice): saving to its own
     /// file is refused; Save As to another file is how its changes are kept.
     pub read_only: bool,
-    /// Host editing authority, shared with worker copies and never saved in a design.
-    sync_editing: Arc<std::sync::atomic::AtomicBool>,
-    sync_generation: Arc<std::sync::atomic::AtomicU64>,
-    sync_generation_at_copy: u64,
     /// The provenance records the open file carries; a signed save appends one to them.
     pub provenance_chain: Option<solidcraft_io::ProvenanceChain>,
     /// The last provenance verification of this design, when one was asked for.
@@ -875,9 +871,6 @@ impl Session {
             uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             disk: None,
             read_only: false,
-            sync_editing: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            sync_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            sync_generation_at_copy: 0,
             provenance_chain: None,
             provenance: None,
             signing_allowed: false,
@@ -976,15 +969,7 @@ impl Session {
         let crash_journal = self.crash_journal;
         let replacements = self.replacements.wrapping_add(1);
         let command_check = self.command_check.take();
-        let sync_editing = self.sync_editing.clone();
-        let sync_generation = self.sync_generation.clone();
-        let sync_generation_at_copy = self.sync_generation_at_copy;
-        let is_copy = self.is_copy;
         *self = fresh;
-        self.is_copy = is_copy;
-        self.sync_generation_at_copy = sync_generation_at_copy;
-        self.sync_editing = sync_editing;
-        self.sync_generation = sync_generation;
         self.crash_journal = crash_journal;
         self.command_check = command_check;
         self.auto_project = auto_project;
@@ -1746,32 +1731,6 @@ impl Session {
         Ok(())
     }
 
-    /// Change the host's editing authority, including already-created worker copies.
-    /// Revoking authority permanently invalidates computations already queued.
-    pub fn set_sync_editing(&mut self, editing: bool) {
-        let previous = self.sync_editing.swap(editing, std::sync::atomic::Ordering::SeqCst);
-        if previous && !editing {
-            self.sync_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
-    pub fn sync_editing(&self) -> bool {
-        self.sync_editing.load(std::sync::atomic::Ordering::SeqCst)
-            && (!self.is_copy || self.sync_generation_at_copy == self.sync_generation.load(std::sync::atomic::Ordering::SeqCst))
-    }
-
-    /// Whether a command is permitted by this host's current editing authority.
-    pub fn sync_command_allowed(&self, id: &str) -> bool {
-        self.sync_editing() || Self::sync_viewer_command(id)
-    }
-
-    fn sync_viewer_command(id: &str) -> bool {
-        let Some(spec) = find_command(id) else { return false };
-        spec.effect == craft_plugin::Effect::Read
-            || spec.id.starts_with("select.")
-            || matches!(spec.id, "file.save" | "file.save_as" | "view.navigate" | "view.fit" | "view.home" | "view.perspective")
-    }
-
     /// Run a command with JSON parameters (no dialogs). Undoable commands record an undo step
     /// when they change the document; a failing or panicking command leaves it unchanged. The
     /// host's check ([`Session::set_command_check`]) is asked first, on every call (commands that
@@ -1784,9 +1743,6 @@ impl Session {
     /// gesture's end (`sketch.drag_end`, or whatever runs next after an abandoned gesture) brings
     /// the model up to date before anything reads it.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
-        if !self.sync_command_allowed(id) {
-            return Err(EngineError::Other("ui.sync.viewer".into()));
-        }
         if let Some(call) = plugin::resolve_call(self, id, params)? {
             return self.execute("plugin.run", &call);
         }
@@ -2100,9 +2056,6 @@ impl Session {
             uid: self.uid,
             disk: self.disk,
             read_only: self.read_only,
-            sync_editing: self.sync_editing.clone(),
-            sync_generation: self.sync_generation.clone(),
-            sync_generation_at_copy: self.sync_generation.load(std::sync::atomic::Ordering::SeqCst),
             provenance_chain: self.provenance_chain.clone(),
             provenance: self.provenance.clone(),
             signing_allowed: false,
@@ -2270,9 +2223,6 @@ impl Session {
     /// Adopt evaluated commands only if their document and authoring context are still current.
     /// No model evaluation occurs here. Rejected or cancelled work never enters the journal.
     pub fn accept_commands(&mut self, mut prepared: ComputedCommands) -> Result<Vec<(String, Value)>> {
-        if !self.sync_editing() || !prepared.computed.sync_editing() {
-            return Err(EngineError::Other("ui.sync.viewer".into()));
-        }
         if !prepared.is_current(self) {
             return Err(EngineError::Other("the design changed while the feature was computing".into()));
         }
@@ -2360,10 +2310,6 @@ impl Session {
     /// Commit commands evaluated on a scratch copy without losing this session's file,
     /// saved state, view state, checkpoints or earlier undo steps.
     pub fn accept_computed(&mut self, mut computed: Session) {
-        // A completed worker can arrive after the editor handed control away.
-        if !self.sync_editing() || !computed.sync_editing() {
-            return;
-        }
         let previous_revision = self.revision;
         // The first computed step starts from this document. Its undo must restore the view
         // at acceptance, including a body hidden while the computation was running.

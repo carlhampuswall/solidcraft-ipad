@@ -6056,26 +6056,3 @@ fn head_counterbore_is_the_head_plus_the_default_gap() {
     assert_eq!(cmd::head_counterbore("ISO 7380-1", "M2"), None, "ISO 7380-1 has no M2");
     assert_eq!(cmd::head_counterbore("DIN 912", "M4"), None);
 }
-
-#[test]
-fn sync_viewer_refuses_edits_in_live_and_existing_worker_sessions() {
-    let mut session = Session::default();
-    let mut worker = session.scratch();
-    session.set_sync_editing(false);
-    assert!(session.execute("parameters.add", &json!({"name":"width", "expression":"10 mm"})).is_err());
-    assert!(worker.execute("parameters.add", &json!({"name":"width", "expression":"10 mm"})).is_err());
-    assert!(session.execute("inspect.measure", &json!({})).is_ok());
-    session.set_sync_editing(true);
-    assert!(session.sync_editing());
-    assert!(!worker.sync_editing(), "a worker revoked before handoff stays revoked");
-}
-
-#[test]
-fn sync_handoff_drops_a_transaction_prepared_before_revocation() {
-    let mut session = Session::default();
-    let prepared = session.scratch().compute_commands(&[("parameters.add".into(), json!({"name":"width", "expression":"10 mm"}))], None).unwrap();
-    session.set_sync_editing(false);
-    session.set_sync_editing(true);
-    assert!(session.accept_commands(prepared).is_err());
-    assert!(session.doc.params.is_empty());
-}
