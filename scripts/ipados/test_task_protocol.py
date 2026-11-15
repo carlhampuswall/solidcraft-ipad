@@ -148,6 +148,78 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn("solidcraft-ipados-session", tests)
         self.assertIn("solidcraft-ipados-bridge", tests)
         self.assertNotIn("--workspace", tests)
+        clippy = next(command for command in commands if "clippy" in command)
+        self.assertEqual(clippy[clippy.index("--profile") + 1], "ci")
+
+    def incremental_cache(self, root="target/debug"):
+        profile = self.root / root
+        cache = profile / "incremental"
+        cache.mkdir(parents=True)
+        (profile / ".cargo-lock").touch()
+        (cache / "object.o").write_bytes(b"cache" * 1024)
+        return cache
+
+    def test_cleanup_preview_then_apply_preserves_products_evidence_and_lock_inodes(self):
+        caches = [self.incremental_cache(root) for root in (
+            "target/debug", "target/wasm32-unknown-unknown/debug",
+            "target/solidcore-upstream-validation/debug")]
+        retained = ("target/debug/deps/library.rlib", "target/debug/xtask",
+                    "target/aarch64-apple-ios/ci/libsolidcraft_ipados_bridge.a",
+                    "target/ipados-xcode/Build/Products/SolidCraft.app/binary",
+                    "target/step8.5-preservation/design.sc", "target/my-task/debug/incremental/evidence.png")
+        for name in retained:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("retain")
+        inode = (caches[0].parent / ".cargo-lock").stat().st_ino
+        self.assertIn("No files changed", self.cli("cleanup").stdout)
+        self.assertTrue(all(cache.exists() for cache in caches))
+        self.cli("cleanup", "--apply")
+        self.assertTrue(all(not cache.exists() for cache in caches))
+        self.assertTrue(all((self.root / name).read_text() == "retain" for name in retained))
+        self.assertEqual((caches[0].parent / ".cargo-lock").stat().st_ino, inode)
+        self.assertIn("0.00 GiB", self.cli("cleanup", "--apply").stdout)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_cleanup_refuses_symlinked_roots_caches_and_locks(self):
+        outside = Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        (outside / "keep").write_text("safe")
+        for name in ("target", "target/debug", "target/debug/incremental", "target/debug/.cargo-lock"):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if name.endswith(".cargo-lock"):
+                (path.parent / "incremental").mkdir()
+            path.symlink_to(outside, target_is_directory=True)
+            self.assertIn("symlink", self.cli("cleanup", "--apply", ok=False).stderr)
+            path.unlink()
+        self.assertEqual((outside / "keep").read_text(), "safe")
+
+    def test_cleanup_refuses_unrecognized_or_tracked_cache(self):
+        cache = self.incremental_cache()
+        marker = cache.parent / ".cargo-lock"
+        marker.unlink()
+        self.assertIn("marker", self.cli("cleanup", "--apply", ok=False).stderr)
+        marker.touch()
+        self.git("add", "-f", "target/debug/incremental/object.o")
+        self.assertIn("tracked", self.cli("cleanup", "--apply", ok=False).stderr)
+        self.assertTrue(cache.exists())
+
+    def test_cleanup_busy_cargo_lock_prevents_any_deletion(self):
+        first = self.incremental_cache()
+        last = self.incremental_cache("target/wasm32-unknown-unknown/release")
+        for name in (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"):
+            with (last.parent / name).open("a+") as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertIn("Cargo is using", self.cli("cleanup", "--apply", ok=False).stderr)
+                self.assertTrue(first.exists())
+                self.assertTrue(last.exists())
+        with (last.parent / ".cargo-lock").open("a+") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.cli("cleanup", "--profile", "debug", "--apply")
+            self.assertFalse(first.exists())
+            self.assertTrue(last.exists())
+        self.cli("cleanup", "--profile", "../other", "--apply", ok=False)
 
     def test_shared_and_unknown_paths_require_an_explicit_check(self):
         for path in ("crates/engine/src/lib.rs", "crates/kernel/src/lib.rs", "Cargo.lock", "unknown.conf"):

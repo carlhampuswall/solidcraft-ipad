@@ -2,7 +2,7 @@
 """Shared-checkout batch checks and exclusive physical iPad sessions; no build queue."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -69,7 +70,7 @@ def check_plan(paths, full=False):
         packages = ["-p", "solidcraft-ipados-session", "-p", "solidcraft-ipados-bridge"]
         commands += [
             ["cargo", "+1.99.1", "test", "--locked", "--profile", "ci", *packages, "--lib"],
-            ["cargo", "+1.99.1", "clippy", "--locked", *packages, "--all-targets", "--no-deps", "--", "-D", "warnings"],
+            ["cargo", "+1.99.1", "clippy", "--locked", "--profile", "ci", *packages, "--all-targets", "--no-deps", "--", "-D", "warnings"],
         ]
     if native:
         commands += [["sh", "apps/solidcraft-ipados/scripts/build.sh"],
@@ -246,6 +247,62 @@ class Repository:
             resource["owner"] = json.loads(owner.read_text())
         print(json.dumps({"workflow": "shared-checkout", "resources": {"ipad": resource}}, indent=2))
 
+    def cleanup(self, args):
+        """Drop only incremental caches, keeping dependencies, products and evidence."""
+        self.shared_checkout()
+        # Explicit build roots only: arbitrary target/<task> trees contain evidence.
+        roots = ("target", "target/aarch64-apple-ios", "target/wasm32-unknown-unknown",
+                 "target/solidcore-upstream-validation")
+        candidates = []
+        for root in roots:
+            for profile in sorted(set(args.profile or ("debug", "ci", "release"))):
+                relative = Path(root) / profile / "incremental"
+                path = self.root / relative
+                self.cleanup_path(relative)
+                if path.is_dir():
+                    self.cleanup_path(relative.parent / ".cargo-lock")
+                    if self.git("ls-files", "--", str(relative)).strip():
+                        raise ProtocolError(f"Refusing tracked cache contents: {relative}")
+                    if not (path.parent / ".cargo-lock").is_file():
+                        raise ProtocolError(f"Missing Cargo profile marker: {relative}")
+                    candidates.append(relative)
+        # Use Cargo's existing lock files, never a project build lock. Keep every
+        # inode in place; acquire all locks before deleting any cache.
+        with ExitStack() as locks:
+            if args.apply:
+                for relative in candidates:
+                    for name in (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"):
+                        lock = relative.parent / name
+                        self.cleanup_path(lock)
+                        stream = locks.enter_context((self.root / lock).open("a+"))
+                        try:
+                            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError as error:
+                            raise ProtocolError(f"Cargo is using {relative.parent}; retry when builds are idle.") from error
+            total = 0
+            for relative in candidates:
+                self.cleanup_path(relative)
+                path = self.root / relative
+                result = subprocess.run(["du", "-sk", str(path)], capture_output=True, text=True, check=True)
+                size = int(result.stdout.split()[0]) * 1024
+                total += size
+                print(f"{size / 1024**3:7.2f} GiB  {relative}", flush=True)
+            print(f"{'Removing' if args.apply else 'Preview:'} {total / 1024**3:.2f} GiB of incremental caches.", flush=True)
+            if args.apply:
+                for relative in candidates:
+                    self.cleanup_path(relative)
+                    shutil.rmtree(self.root / relative)
+                print("Cleanup complete. Compiled dependencies, app products and test evidence retained.")
+            else:
+                print("No files changed. Run cleanup --apply when builds are idle to remove these caches.")
+
+    def cleanup_path(self, relative):
+        path = self.root
+        for part in relative.parts:
+            path = path / part
+            if path.is_symlink():
+                raise ProtocolError(f"Refusing symlink in cleanup path: {path.relative_to(self.root)}")
+
 
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
@@ -264,6 +321,10 @@ def parser():
     ipad.add_argument("--hold", action="store_true")
     ipad.add_argument("--wait", type=float, default=0, help="Wait at most 60 seconds.")
     sub.add_parser("status")
+    cleanup = sub.add_parser("cleanup", help="Preview incremental build-cache cleanup; preserves products and evidence.")
+    cleanup.add_argument("--apply", action="store_true", help="Remove listed caches while builds are idle.")
+    cleanup.add_argument("--profile", action="append", choices=("debug", "ci", "release"),
+                         help="Limit cleanup to this profile directory; repeatable, default: all three.")
     return result
 
 
@@ -291,6 +352,6 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (ProtocolError, OSError, ValueError) as error:
+    except (ProtocolError, OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"task-protocol: {error}", file=sys.stderr)
         sys.exit(1)

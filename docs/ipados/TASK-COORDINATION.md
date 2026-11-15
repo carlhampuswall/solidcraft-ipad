@@ -109,6 +109,36 @@ Use reasonable per-process job limits when needed; there is no global build
 slot. Preserve existing build outputs and test evidence unless cleanup is
 separately authorized.
 
+## Clean incremental caches between batches
+
+When disk space is tight, finish builds for the selected profiles and preview
+the cleanup step:
+
+    python3 -I scripts/ipados/task_protocol.py cleanup
+    python3 -I scripts/ipados/task_protocol.py cleanup --apply
+
+Use `cleanup --profile debug` (then add `--apply`) to clean only default-dev
+incremental caches while retaining the `ci` and `release` caches. The profile
+selector is repeatable. It does not stop other tasks or their builds.
+
+The first command reports sizes without changing files. The second removes only
+Rust incremental caches in the known host, iPad, web and upstream-validation
+build directories. It preserves compiled dependencies, libraries, app products,
+Cargo lock files and all task evidence (including `target/step8.5-preservation`).
+The next incremental Rust compilation may take longer. The helper refuses
+symlinked paths, tracked cache contents and busy Cargo locks; it never cleans
+the whole `target/` directory. Keep selected-profile builds idle throughout
+cleanup, including direct compiler commands that do not take Cargo locks.
+
+This is an explicit end-of-batch maintenance step, not an automatic build hook:
+other tasks can build concurrently. The 2026-11-15 audit found about 95 GiB in
+`target/`, including 24 GiB of incremental caches; compiled `ci` and `release`
+artifacts also remain substantial after this conservative cleanup. iPad batch
+Clippy now uses the same `ci` profile as adapter tests to avoid maintaining an
+additional default-development artifact set for those checks.
+This also aligns Clippy's conditional compilation with `ci` (debug assertions
+off); run a separate dev-profile check when changing debug-only code.
+
 ## Reserve the physical iPad only when testing is relevant
 
 Physical iPad testing is a relevant acceptance checkpoint for device-dependent
