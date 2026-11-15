@@ -109,7 +109,7 @@ Use reasonable per-process job limits when needed; there is no global build
 slot. Preserve existing build outputs and test evidence unless cleanup is
 separately authorized.
 
-## Clean non-iPad incremental caches between batches
+## Clean caches without slowing the standard iPad build
 
 Preserve iPad build speed (user instruction, 2026-11-15). Do not delete iPad
 Rust outputs, Xcode derived data, or shared host Cargo profiles as routine
@@ -126,8 +126,21 @@ Use `cleanup --profile debug` (then add `--apply`) to limit cleanup to the debug
 profile within the web and separate upstream-validation roots. The profile
 selector is repeatable. It never includes host or iPad profiles.
 
-The first command reports sizes without changing files. The second removes only
-Rust incremental caches in the web and separate upstream-validation build
+To clear desktop release compiler caches instead:
+
+    python3 -I scripts/ipados/task_protocol.py cleanup --desktop-release
+    python3 -I scripts/ipados/task_protocol.py cleanup --desktop-release --apply
+
+This scope removes only `target/release/{.fingerprint,build,deps,incremental}`.
+The standard iPad build script uses `ci`, and both Xcode configurations link
+`target/aarch64-apple-ios/ci`; host release caches do not support that pipeline.
+Desktop release compilation will take longer after cleanup. Existing desktop
+executables, all iPad Rust profiles, Xcode data, host debug/ci caches, screenshots
+and test evidence remain. Do not combine this scope with `--profile`, or use it
+while running a custom iPad pipeline that builds Rust with the release profile.
+
+Without `--apply`, either scope reports sizes without changing files. The default
+scope removes only Rust incremental caches in the web and separate upstream-validation build
 directories. It preserves all host and iPad caches, compiled dependencies,
 libraries, app products, Cargo lock files and all task evidence (including
 `target/step8.5-preservation`). The next web or upstream-validation compilation
@@ -139,10 +152,10 @@ cleanup, including direct compiler commands that do not take Cargo locks.
 This is an explicit end-of-batch maintenance step, not an automatic build hook:
 other tasks can build concurrently. The 2026-11-15 audit found about 95 GiB in
 `target/`, including 24 GiB of incremental caches. That initial cleanup included
-host debug incremental caches; subsequent cleanup excludes all host profiles
-to honor the iPad build-speed constraint. Compiled `ci` and `release` artifacts
-remain substantial and are preserved. iPad batch Clippy now uses the same `ci`
-profile as adapter tests to avoid maintaining an
+host debug incremental caches; the default cleanup now excludes all host profiles
+to honor the iPad build-speed constraint. The explicit desktop release scope
+clears unused release compiler caches while preserving `ci`. iPad batch Clippy
+uses the same `ci` profile as adapter tests to avoid maintaining an
 additional default-development artifact set for those checks.
 This also aligns Clippy's conditional compilation with `ci` (debug assertions
 off); run a separate dev-profile check when changing debug-only code.

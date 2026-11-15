@@ -248,38 +248,42 @@ class Repository:
         print(json.dumps({"workflow": "shared-checkout", "resources": {"ipad": resource}}, indent=2))
 
     def cleanup(self, args):
-        """Drop non-iPad incremental caches, preserving shared host build caches."""
+        """Drop selected caches without touching the standard iPad build's caches."""
         self.shared_checkout()
         # Explicit build roots only: arbitrary target/<task> trees contain evidence.
-        # Host artifacts can serve iPad build scripts and proc macros. Preserve
-        # every host profile as well as iPad Rust and Xcode outputs.
+        # The standard iPad pipeline uses ci, including for host build helpers.
+        # Desktop release caches are a separate, explicitly selected scope.
         roots = ("target/wasm32-unknown-unknown", "target/solidcore-upstream-validation")
+        paths = [Path(root) / profile / "incremental" for root in roots
+                 for profile in sorted(set(args.profile or ("debug", "ci", "release")))]
+        if args.desktop_release:
+            if args.profile:
+                raise ProtocolError("--desktop-release selects only host release; omit --profile.")
+            paths = [Path("target/release") / name for name in (".fingerprint", "build", "deps", "incremental")]
         candidates = []
-        for root in roots:
-            for profile in sorted(set(args.profile or ("debug", "ci", "release"))):
-                relative = Path(root) / profile / "incremental"
-                path = self.root / relative
-                self.cleanup_path(relative)
-                if path.is_dir():
-                    self.cleanup_path(relative.parent / ".cargo-lock")
-                    if self.git("ls-files", "--", str(relative)).strip():
-                        raise ProtocolError(f"Refusing tracked cache contents: {relative}")
-                    if not (path.parent / ".cargo-lock").is_file():
-                        raise ProtocolError(f"Missing Cargo profile marker: {relative}")
-                    candidates.append(relative)
+        for relative in paths:
+            path = self.root / relative
+            self.cleanup_path(relative)
+            if path.is_dir():
+                self.cleanup_path(relative.parent / ".cargo-lock")
+                if self.git("ls-files", "--", str(relative)).strip():
+                    raise ProtocolError(f"Refusing tracked cache contents: {relative}")
+                if not (path.parent / ".cargo-lock").is_file():
+                    raise ProtocolError(f"Missing Cargo profile marker: {relative}")
+                candidates.append(relative)
         # Use Cargo's existing lock files, never a project build lock. Keep every
         # inode in place; acquire all locks before deleting any cache.
         with ExitStack() as locks:
             if args.apply:
-                for relative in candidates:
+                for profile in sorted({relative.parent for relative in candidates}):
                     for name in (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"):
-                        lock = relative.parent / name
+                        lock = profile / name
                         self.cleanup_path(lock)
                         stream = locks.enter_context((self.root / lock).open("a+"))
                         try:
                             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         except BlockingIOError as error:
-                            raise ProtocolError(f"Cargo is using {relative.parent}; retry when builds are idle.") from error
+                            raise ProtocolError(f"Cargo is using {profile}; retry when builds are idle.") from error
             total = 0
             for relative in candidates:
                 self.cleanup_path(relative)
@@ -288,14 +292,14 @@ class Repository:
                 size = int(result.stdout.split()[0]) * 1024
                 total += size
                 print(f"{size / 1024**3:7.2f} GiB  {relative}", flush=True)
-            print(f"{'Removing' if args.apply else 'Preview:'} {total / 1024**3:.2f} GiB of incremental caches.", flush=True)
+            print(f"{'Removing' if args.apply else 'Preview:'} {total / 1024**3:.2f} GiB of build caches.", flush=True)
             if args.apply:
                 for relative in candidates:
                     self.cleanup_path(relative)
                     shutil.rmtree(self.root / relative)
-                print("Cleanup complete. Compiled dependencies, app products and test evidence retained.")
+                print("Cleanup complete. iPad build caches, app products and test evidence retained.")
             else:
-                print("No files changed. Run cleanup --apply when builds are idle to remove these caches.")
+                print("No files changed. Repeat this command with --apply when selected builds are idle.")
 
     def cleanup_path(self, relative):
         path = self.root
@@ -324,6 +328,8 @@ def parser():
     sub.add_parser("status")
     cleanup = sub.add_parser("cleanup", help="Preview web/validation incremental cleanup; preserves iPad and host caches.")
     cleanup.add_argument("--apply", action="store_true", help="Remove listed caches while builds are idle.")
+    cleanup.add_argument("--desktop-release", action="store_true",
+                         help="Clean only host release compiler caches; slows the next desktop release build, not the standard iPad build.")
     cleanup.add_argument("--profile", action="append", choices=("debug", "ci", "release"),
                          help="Limit cleanup to this profile directory; repeatable, default: all three.")
     return result

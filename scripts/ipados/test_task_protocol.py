@@ -201,6 +201,37 @@ class ProtocolTests(unittest.TestCase):
             path.unlink()
         self.assertEqual((outside / "keep").read_text(), "safe")
 
+    def test_desktop_release_cleanup_preserves_ipad_host_ci_products_and_evidence(self):
+        incremental = self.incremental_cache("target/release")
+        caches = [incremental]
+        for name in (".fingerprint", "build", "deps"):
+            cache = incremental.parent / name
+            cache.mkdir()
+            (cache / "generated").write_text("cache")
+            caches.append(cache)
+        retained = ("target/ci/deps/host-helper", "target/debug/incremental/object.o",
+                    "target/aarch64-apple-ios/ci/deps/library.rlib",
+                    "target/aarch64-apple-ios/release/incremental/object.o",
+                    "target/ipados-xcode/Build/Products/SolidCraft.app/binary",
+                    "target/release/solidcraft", "target/release/screenshot.png",
+                    "target/finished-task/test-result.json")
+        for name in retained:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("keep")
+        self.cli("cleanup", "--desktop-release")
+        self.assertTrue(all(cache.exists() for cache in caches))
+        for name in (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"):
+            with (incremental.parent / name).open("a+") as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertIn("Cargo is using", self.cli("cleanup", "--desktop-release", "--apply", ok=False).stderr)
+                self.assertTrue(all(cache.exists() for cache in caches))
+        self.cli("cleanup", "--desktop-release", "--apply")
+        self.assertTrue(all(not cache.exists() for cache in caches))
+        self.assertTrue(all((self.root / name).read_text() == "keep" for name in retained))
+        self.assertIn("0.00 GiB", self.cli("cleanup", "--desktop-release", "--apply").stdout)
+        self.cli("cleanup", "--desktop-release", "--profile", "debug", ok=False)
+
     def test_cleanup_refuses_unrecognized_or_tracked_cache(self):
         cache = self.incremental_cache()
         marker = cache.parent / ".cargo-lock"
