@@ -151,7 +151,7 @@ class ProtocolTests(unittest.TestCase):
         clippy = next(command for command in commands if "clippy" in command)
         self.assertEqual(clippy[clippy.index("--profile") + 1], "ci")
 
-    def incremental_cache(self, root="target/debug"):
+    def incremental_cache(self, root="target/wasm32-unknown-unknown/debug"):
         profile = self.root / root
         cache = profile / "incremental"
         cache.mkdir(parents=True)
@@ -161,7 +161,7 @@ class ProtocolTests(unittest.TestCase):
 
     def test_cleanup_preview_then_apply_preserves_products_evidence_and_lock_inodes(self):
         caches = [self.incremental_cache(root) for root in (
-            "target/debug", "target/wasm32-unknown-unknown/debug",
+            "target/wasm32-unknown-unknown/debug",
             "target/solidcore-upstream-validation/debug")]
         retained = ("target/debug/deps/library.rlib", "target/debug/xtask",
                     "target/aarch64-apple-ios/ci/libsolidcraft_ipados_bridge.a",
@@ -171,12 +171,16 @@ class ProtocolTests(unittest.TestCase):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("retain")
+        protected = [self.incremental_cache(f"{root}/{profile}")
+                     for root in ("target", "target/aarch64-apple-ios")
+                     for profile in ("debug", "ci", "release")]
         inode = (caches[0].parent / ".cargo-lock").stat().st_ino
         self.assertIn("No files changed", self.cli("cleanup").stdout)
         self.assertTrue(all(cache.exists() for cache in caches))
         self.cli("cleanup", "--apply")
         self.assertTrue(all(not cache.exists() for cache in caches))
         self.assertTrue(all((self.root / name).read_text() == "retain" for name in retained))
+        self.assertTrue(all((cache / "object.o").exists() for cache in protected))
         self.assertEqual((caches[0].parent / ".cargo-lock").stat().st_ino, inode)
         self.assertIn("0.00 GiB", self.cli("cleanup", "--apply").stdout)
         self.assertEqual(self.git("status", "--porcelain"), "")
@@ -185,7 +189,9 @@ class ProtocolTests(unittest.TestCase):
         outside = Path(self.tmp.name) / "outside"
         outside.mkdir()
         (outside / "keep").write_text("safe")
-        for name in ("target", "target/debug", "target/debug/incremental", "target/debug/.cargo-lock"):
+        for name in ("target", "target/wasm32-unknown-unknown", "target/wasm32-unknown-unknown/debug",
+                     "target/wasm32-unknown-unknown/debug/incremental",
+                     "target/wasm32-unknown-unknown/debug/.cargo-lock"):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             if name.endswith(".cargo-lock"):
@@ -201,13 +207,13 @@ class ProtocolTests(unittest.TestCase):
         marker.unlink()
         self.assertIn("marker", self.cli("cleanup", "--apply", ok=False).stderr)
         marker.touch()
-        self.git("add", "-f", "target/debug/incremental/object.o")
+        self.git("add", "-f", "target/wasm32-unknown-unknown/debug/incremental/object.o")
         self.assertIn("tracked", self.cli("cleanup", "--apply", ok=False).stderr)
         self.assertTrue(cache.exists())
 
     def test_cleanup_busy_cargo_lock_prevents_any_deletion(self):
         first = self.incremental_cache()
-        last = self.incremental_cache("target/wasm32-unknown-unknown/release")
+        last = self.incremental_cache("target/solidcore-upstream-validation/release")
         for name in (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"):
             with (last.parent / name).open("a+") as stream:
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -248,11 +248,12 @@ class Repository:
         print(json.dumps({"workflow": "shared-checkout", "resources": {"ipad": resource}}, indent=2))
 
     def cleanup(self, args):
-        """Drop only incremental caches, keeping dependencies, products and evidence."""
+        """Drop non-iPad incremental caches, preserving shared host build caches."""
         self.shared_checkout()
         # Explicit build roots only: arbitrary target/<task> trees contain evidence.
-        roots = ("target", "target/aarch64-apple-ios", "target/wasm32-unknown-unknown",
-                 "target/solidcore-upstream-validation")
+        # Host artifacts can serve iPad build scripts and proc macros. Preserve
+        # every host profile as well as iPad Rust and Xcode outputs.
+        roots = ("target/wasm32-unknown-unknown", "target/solidcore-upstream-validation")
         candidates = []
         for root in roots:
             for profile in sorted(set(args.profile or ("debug", "ci", "release"))):
@@ -321,7 +322,7 @@ def parser():
     ipad.add_argument("--hold", action="store_true")
     ipad.add_argument("--wait", type=float, default=0, help="Wait at most 60 seconds.")
     sub.add_parser("status")
-    cleanup = sub.add_parser("cleanup", help="Preview incremental build-cache cleanup; preserves products and evidence.")
+    cleanup = sub.add_parser("cleanup", help="Preview web/validation incremental cleanup; preserves iPad and host caches.")
     cleanup.add_argument("--apply", action="store_true", help="Remove listed caches while builds are idle.")
     cleanup.add_argument("--profile", action="append", choices=("debug", "ci", "release"),
                          help="Limit cleanup to this profile directory; repeatable, default: all three.")
