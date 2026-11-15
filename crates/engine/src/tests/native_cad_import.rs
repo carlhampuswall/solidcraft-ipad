@@ -157,6 +157,7 @@ fn a_rebuilt_history_that_cannot_be_inserted_falls_back_to_solids() {
         id,
         name: format!("Dummy{id}"),
         suppressed: true,
+        internal_profile: false,
         body_names: Vec::new(),
         param_names: Vec::new(),
         component: 0,
