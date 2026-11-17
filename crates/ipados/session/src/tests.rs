@@ -7099,7 +7099,7 @@ fn sketch_existing_construction_plane_stays_a_native_reference_when_reopened() {
     assert!(preview.normal().dot(Vec3::Z).abs() < 0.9);
     let sketch = adapter.execute("sketch.create", json!({"plane":"Tilted","name":"On construction"})).unwrap().value["sketch"].as_u64().unwrap();
     assert!(
-        matches!(&adapter.session.doc.feature(sketch).unwrap().kind,FeatureKind::Sketch{plane:solidcraft_engine::doc::PlaneRef::Construction{feature},..} if *feature==construction)
+        matches!(&adapter.session.doc.feature(sketch).unwrap().kind,FeatureKind::Sketch{plane:solidcraft_engine::doc::PlaneRef::Construction{feature, ..},..} if *feature==construction)
     );
     adapter.execute("sketch.line", json!({"points":[[1,2],[11,2]]})).unwrap();
     adapter.execute("sketch.finish", json!({})).unwrap();

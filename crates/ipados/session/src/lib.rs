@@ -334,7 +334,7 @@ impl SessionAdapter {
         let scene = view::scene_with_palette_and_guides(
             &self.session,
             &solidcraft_viewport::Camera::default(),
-            None,
+            &[],
             view::world_curve_parts,
             &appearance::SKETCH_PALETTE,
             view::Guides { grid: false, axes: false },

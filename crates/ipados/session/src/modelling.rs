@@ -814,7 +814,7 @@ impl SessionAdapter {
             }
             if let Some(native) = self.session.doc.feature(feature.unwrap_or_default()) {
                 match &native.kind {
-                    FeatureKind::Pattern { features, bodies, pattern } => {
+                    FeatureKind::Pattern { features, bodies, pattern, .. } => {
                         edit.params["source_mode"] = json!(if bodies.is_empty() { "features" } else { "bodies" });
                         edit.params["features"] = json!(features);
                         edit.params["bodies"] = json!(bodies);
@@ -2323,7 +2323,7 @@ impl SessionAdapter {
             base.execute("timeline.roll_to", &json!({"position":position}))?;
         }
         let before = base.world_state()?;
-        let before_scene = view::scene_with_guides(&base, &solidcraft_viewport::Camera::default(), None, view::Guides { grid: false, axes: false })?;
+        let before_scene = view::scene_with_guides(&base, &solidcraft_viewport::Camera::default(), &[], view::Guides { grid: false, axes: false })?;
         let before_names: Vec<_> = before.bodies.iter().filter(|body| base.body_visible(&body.name)).map(|body| body.name.clone()).collect();
         let changed = |name: &str| match (before.body(name), result.body(name)) {
             (Some(old), Some(new)) => {
@@ -2443,6 +2443,7 @@ impl SessionAdapter {
                     active_sketch: self.session.active_sketch,
                     pending_moves: self.session.pending_moves.clone(),
                     visibility: self.session.visibility.clone(),
+                    section: None,
                 },
             )
         });
