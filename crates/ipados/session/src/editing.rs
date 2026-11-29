@@ -92,7 +92,7 @@ impl SessionAdapter {
     pub(crate) fn radius_handle(&self) -> Option<RadiusHandle> {
         let f = self.session.doc.features.iter().find(|f| f.name == "Viewport post" && !f.suppressed && f.component == 0)?;
         let FeatureKind::Cylinder { base, axis, radius, height, .. } = &f.kind else { return None };
-        if Vec3::from(*axis).dist(Vec3::Z) > 1e-9
+        if solidcraft_engine::doc::literal_dir(axis)?.dist(Vec3::Z) > 1e-9
             || !self.session.body_visible("Post")
             || !self.session.world_state().ok()?.bodies.iter().any(|b| b.name == "Post")
         {

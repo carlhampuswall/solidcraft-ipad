@@ -4818,7 +4818,7 @@ fn constraint_first_all_menu_choices_reach_the_existing_solver() {
         view.begin_update(2);
         view.install(2, engine.snapshot().unwrap());
         view.command("tool.constraint", &json!({"constraint":key})).unwrap();
-        let before = engine.sketch_snapshot().unwrap().sketch.constraints.len();
+        let before = engine.sketch_snapshot().unwrap().sketch;
         let picks = match key {
             "horizontal" | "vertical" | "fix" => vec![("sketch_curve", "first")],
             "coincident" => vec![("sketch_point", "first.end"), ("sketch_point", "second.start")],
@@ -4841,14 +4841,19 @@ fn constraint_first_all_menu_choices_reach_the_existing_solver() {
             assert!(engine.sketch_snapshot().unwrap().sketch.curves[index].fixed, "repeated Fix never unfixes geometry");
             continue;
         }
-        assert!(snapshot.sketch.constraints.len() > before, "{key}");
+        if key == "coincident" {
+            let first = snapshot.sketch.resolve_point("first.end").unwrap();
+            assert_eq!(snapshot.sketch.resolve_point("second.start"), Some(first));
+            assert_eq!(snapshot.sketch.points.len() + 1, before.points.len(), "Coincident joins both curves at one point");
+            continue;
+        }
+        assert!(snapshot.sketch.constraints.len() > before.constraints.len(), "{key}");
         assert!(
             snapshot.sketch.constraints.iter().any(|c| match key {
                 "horizontal" => matches!(c.kind, ConstraintKind::Horizontal { .. }),
                 "vertical" => matches!(c.kind, ConstraintKind::Vertical { .. }),
                 "parallel" => matches!(c.kind, ConstraintKind::Parallel { .. }),
                 "perpendicular" => matches!(c.kind, ConstraintKind::Perpendicular { .. }),
-                "coincident" => matches!(c.kind, ConstraintKind::Coincident { .. }),
                 "tangent" => matches!(c.kind, ConstraintKind::Tangent { .. }),
                 "equal" => matches!(c.kind, ConstraintKind::Equal { .. }),
                 "concentric" => matches!(c.kind, ConstraintKind::Concentric { .. }),
@@ -9326,7 +9331,8 @@ fn modelling_sweep_uses_ordered_native_path_and_edits_original_end_scale() {
         panic!("native sweep")
     };
     assert_eq!((sketch.0, path_sketch.0), (profile, path));
-    assert_eq!(saved, &[curve]);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].split(*path_sketch), (*path_sketch, curve.as_str()));
     let edit = adapter.begin_model(738, None, Some(feature), &[]).unwrap();
     let mut invalid = edit.params.clone();
     invalid["scale"] = json!("0");
@@ -12406,7 +12412,8 @@ fn assembly_browser_visibility_isolation_activation_duplicate_labels_and_native_
     adapter.execute("edit.undo", json!({})).unwrap();
     assert!(adapter.session.occurrence_visible(&second_path) && !adapter.session.occurrence_visible(&[other]));
     adapter.execute("edit.redo", json!({})).unwrap();
-    let visibility = adapter.session.visibility.clone();
+    let mut visibility = adapter.session.visibility.clone();
+    assert!(visibility.before_isolate.take().is_some(), "Isolate keeps a session-only restore state");
     let ids: Vec<_> = adapter.session.doc.features.iter().map(|feature| feature.id).collect();
     let path = std::env::temp_dir().join(format!("solidcraft-ipados-assembly-visibility-{}.solidcraft", std::process::id()));
     adapter.execute("file.save_as", json!({"path":path})).unwrap();
@@ -12878,6 +12885,7 @@ fn connected_edge_solid_groups_stay_in_the_picked_body_and_exclude_polyline_midd
         color: Rgb(100, 100, 100),
         face_colors: Vec::new(),
         opacity: 1.,
+        shown: 1.,
         closed: true,
         hatch: solidcraft_viewport::hatch::Hatch(0),
         values: None,

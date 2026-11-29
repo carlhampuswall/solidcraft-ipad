@@ -370,6 +370,7 @@ impl Viewport {
                 color,
                 face_colors: Vec::new(),
                 opacity: if color != base { 0.4 } else { 0.16 },
+                shown: 1.0,
                 closed: false,
                 hatch: solidcraft_viewport::hatch::Hatch(0),
                 values: None,

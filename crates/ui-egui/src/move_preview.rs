@@ -9,7 +9,6 @@
 //! ([`Layer`]), so a step of the triad's drag builds and uploads nothing. Building every moved
 //! triangle again at each step, with the ghost of where the bodies were, took a large assembly
 //! to ten frames a second.
-use solidcraft_engine::geom::prelude::*;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -300,6 +299,7 @@ impl MovePreview {
         let motions: Vec<Mat> = cache.frames.iter().map(motion).collect::<Option<_>>()?;
         let replaced = if copy { Vec::new() } else { bodies };
         let built = |scene: GpuScene, bounds: Aabb3, layer: Option<Layer>| Built {
+            interaction: None,
             scene,
             sketches: Vec::new(),
             applied: None,
@@ -307,12 +307,19 @@ impl MovePreview {
             mirror_meets: None,
             points: Vec::new(),
             placed: None,
+            centrelines: Vec::new(),
+            report: None,
             tapered: Vec::new(),
+            flange_corners: Vec::new(),
+            flange_faces: Vec::new(),
             replaced,
             outlines: Vec::new(),
             error: None,
+            warning: None,
             bounds,
             layer,
+            joints: Vec::new(),
+            plugin_view: None,
         };
         // One motion for every body that the GPU can take, in a view that draws a layer, of
         // bodies a layer draws as finely as building them does: nothing is built at this change
@@ -359,7 +366,9 @@ fn rotation_transform_in_frame(doc: &Document, params: &Value, translate: Vec3, 
             Value::Number(n) => doc.eval(&n.to_string(), Kind::Angle).map_err(|e| e.to_string())?,
             _ => return Err("not a number".into()),
         };
-        if !radians.is_finite() || (radians != 0. && axis.normalized().is_none()) {
+        if !radians.is_finite()
+            || (radians != 0. && solidcraft_kernel::affine::unit_axis_direction(axis.into(), solidcraft_engine::geom::EPS).is_none())
+        {
             return Err("invalid rotation".into());
         }
         Ok((axis, radians))
@@ -444,6 +453,7 @@ mod tests {
     use super::*;
     use crate::{Services, SolveApp};
     use serde_json::json;
+    use solidcraft_engine::geom::prelude::*;
     use solidcraft_engine::{Session, doc::rigid};
 
     fn app() -> SolveApp {
@@ -463,8 +473,14 @@ mod tests {
 
     /// `app` with its model drawn on a GPU: a Move's bodies are then a layer ([`layered`]).
     fn on_gpu(mut app: SolveApp) -> SolveApp {
-        app.viewport.gpu =
-            Some(crate::gpu::GpuTarget { format: egui_wgpu::wgpu::TextureFormat::Rgba8Unorm, depth: None, samples: 1, tess: false, oit: false });
+        app.viewport.gpu = Some(crate::gpu::GpuTarget {
+            format: egui_wgpu::wgpu::TextureFormat::Rgba8Unorm,
+            depth: None,
+            samples: 1,
+            tess: false,
+            oit: false,
+            edges: false,
+        });
         app
     }
 

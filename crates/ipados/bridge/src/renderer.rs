@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use solidcraft_ipados_session::{NativeMeshInstance, RenderSnapshot};
 use solidcraft_viewport_gpu::view::{
     BlockBytes, BlockTris, BodySpan, DrawStats, Frame, GpuScene, GpuTarget, InstanceLook, InstancedMesh, Renderer, SceneBlock, SceneSlot, SharedTris,
-    TRI_SIZE,
+    TRI_SIZE, UNMOVED_SLOT,
 };
 
 /// Surface calls are serialized on the host's display worker/render lock. UIKit creates
@@ -81,6 +81,7 @@ impl NativeRenderer {
             samples: 1,
             tess: false,
             oit: false,
+            edges: false,
         };
         let scopes = scopes(&device);
         let renderer = Renderer::new(&device, target, None);
@@ -259,17 +260,21 @@ impl NativeRenderer {
             sketch_slot: self.guides.clone(),
             hl_key: snapshot.highlight_revision,
             hl_slot: self.highlight.clone(),
+            hover_body: None,
             pv_key: 0,
             pv_slot: self.empty.clone(),
             pv_hide: false,
             preview_bounds: None,
             moving: None,
+            motions: Default::default(),
+            ground: None,
             view_proj: snapshot.view_proj.to_f32(),
             turned_depth: Some(snapshot.view_proj.turned_depth_f32()),
             back: camera.back().to_f32(),
             size_px: [self.size[0] as f32, self.size[1] as f32],
             clip: [[0.0; 4]; solidcraft_viewport_gpu::view::MAX_SECTION_PLANES],
             clip_hatch: [0; solidcraft_viewport_gpu::view::MAX_SECTION_PLANES],
+            selection_all: false,
             cap: [0.0; 4],
             hatch: Default::default(),
             images: Vec::new(),
@@ -281,6 +286,8 @@ impl NativeRenderer {
             eye: [eye[0], eye[1], eye[2], if camera.fov > 0.0 { 1.0 } else { 0.0 }],
             ao_radius: 0.0,
             ao_samples: solidcraft_viewport_gpu::view::AO_SAMPLES,
+            edge_px: solidcraft_viewport_gpu::view::EDGE_PX,
+            occlusion: false,
             sky: [0.0; 4],
             ssaa: 1.0,
             hover_tint: snapshot.hover_tint,
@@ -428,6 +435,7 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
             color: mesh.color,
             face_colors: mesh.face_colors.clone(),
             opacity: mesh.opacity,
+            shown: mesh.shown,
             closed: mesh.closed,
             hatch: mesh.hatch,
             values: mesh.values.clone(),
@@ -459,6 +467,7 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
                 look: InstanceLook::Opaque,
                 levels: Vec::new(),
                 closed,
+                edges: None,
             });
             index
         });
@@ -487,7 +496,7 @@ fn fallback_blocks(scene: &mut GpuScene, source: &solidcraft_viewport::Scene, na
         let range = *at..end;
         let bounds = mesh.mesh.bounds();
         if !range.is_empty() {
-            spans.push(BodySpan { vertices: range.clone(), bounds: [bounds.min.to_f32(), bounds.max.to_f32()] });
+            spans.push(BodySpan { vertices: range.clone(), bounds: [bounds.min.to_f32(), bounds.max.to_f32()], motion: UNMOVED_SLOT });
         }
         bodies.push((body.clone(), BodyGeometry::Block(BlockTris { block: key, tris: vec![range.clone()], vertices: range })));
         *at = end;
@@ -539,6 +548,7 @@ pub(crate) fn highlight_geometry(snapshot: &RenderSnapshot, bodies: &ModelBodies
                         look: InstanceLook::Opaque,
                         levels: Vec::new(),
                         closed: *closed,
+                        edges: None,
                     };
                     mesh.place(*rows, color);
                     if selected {

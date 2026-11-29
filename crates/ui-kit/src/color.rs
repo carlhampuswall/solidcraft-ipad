@@ -103,6 +103,87 @@ fn color_field_inner(ui: &mut Ui, rgb: &mut [u8; 3], opacity: Option<&mut f64>, 
     if ui.style().explanation_tooltips { response.backing_on_hover_text(solidcraft_ui_text::tr("color.edit")) } else { response }
 }
 
+/// A wheel button for an opaque picker with a single copyable hex field.
+pub fn color_wheel_field(ui: &mut Ui, size: egui::Vec2, rgb: &mut [u8; 3], label: &str) -> Response {
+    let t = Tokens::get();
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColorWell, ui.is_enabled(), label));
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, t.control_radius, t.hover);
+    }
+    let center = rect.center();
+    let radius = rect.width().min(rect.height()) * 0.39;
+    let mut wheel = egui::Mesh::default();
+    const SECTORS: u32 = 24;
+    for i in 0..=SECTORS {
+        let h = i as f32 / SECTORS as f32;
+        let direction = egui::Vec2::angled(h * std::f32::consts::TAU);
+        let color = Color32::from(HsvaGamma { h, s: 1.0, v: 1.0, a: 1.0 });
+        wheel.colored_vertex(center + direction * radius, color);
+        wheel.colored_vertex(center + direction * (radius * 0.63), color);
+        if i < SECTORS {
+            let j = i * 2;
+            wheel.add_triangle(j, j + 1, j + 2);
+            wheel.add_triangle(j + 1, j + 2, j + 3);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(wheel));
+    ui.painter().circle_filled(center, radius * 0.45, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+    let before = *rgb;
+    let popup = Container::new(ui.ctx(), Surface::Popup)
+        .menu(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(t.control_height * 7.5)
+        .show(|ui| super::scope(ui, |ui| compact_color_popover(ui, rgb)));
+    if popup.is_some() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        response.request_focus();
+    }
+    if *rgb != before {
+        response.mark_changed();
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).backing_on_hover_text(label)
+}
+
+fn compact_color_popover(ui: &mut Ui, rgb: &mut [u8; 3]) {
+    let t = Tokens::get();
+    let id = ui.scope_id().with("compact_color");
+    let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+    let (saved, mut hsv, mut hex) =
+        ui.ctx().data(|d| d.get_temp::<([u8; 3], HsvaGamma, HexEdit)>(id)).unwrap_or_else(|| (*rgb, color.into(), HexEdit::new(*rgb, None)));
+    if saved != *rgb {
+        hsv = color.into();
+    }
+    hex.sync(*rgb, None);
+    if color_gradients(ui, &mut hsv, dimension(ui.available_width()), t.control_height * 4.5) {
+        let color = Color32::from(hsv);
+        *rgb = [color.r(), color.g(), color.b()];
+        hex.set(*rgb, None);
+    }
+    ui.horizontal(|ui| {
+        let label = ui.label(solidcraft_ui_text::tr("color.hex"));
+        let response = ui
+            .allocate_ui(vec2(t.control_height * 4.0, t.control_height), |ui| {
+                super::cell_editor(ui, id.with("hex"), &mut hex.draft, solidcraft_ui_text::tr("color.hex_hint"), false).labelled_by(label.id)
+            })
+            .inner;
+        publish("color:hex", &response);
+        if response.changed()
+            && let Some((value, None)) = solidcraft_color::hex::parse_digits(hex.draft.trim().strip_prefix('#').unwrap_or(hex.draft.trim()))
+        {
+            *rgb = value;
+            hex.set(*rgb, None);
+            hsv = Color32::from_rgb(rgb[0], rgb[1], rgb[2]).into();
+        }
+        let (_, rect) = ui.allocate_space(egui::Vec2::splat(t.control_height));
+        let copy = super::icon_button_at(ui, rect, "copy", solidcraft_ui_text::tr("color.copy"));
+        publish("color:copy", &copy);
+        if copy.clicked() {
+            ui.ctx().copy_text(hex.accepted.clone());
+        }
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(id, (*rgb, hsv, hex)));
+}
+
 /// Popover body, also rendered independently by the gallery. Format is global, alpha is opaque.
 /// Tokens: form_card_width, control_*, form_*, on_accent, border, radius_xl, font_small, space_*.
 pub fn color_popover(ui: &mut Ui, rgb: &mut [u8; 3]) -> bool {
@@ -187,7 +268,7 @@ fn color_popover_with_opacity(ui: &mut Ui, rgb: &mut [u8; 3], mut opacity: Optio
                     .backing_on_hover_text(solidcraft_ui_text::tr("color.hex_help"));
                 publish("color:hex", &response);
                 if response.changed()
-                    && let Some((value, alpha)) = parse_hex(&hex.draft)
+                    && let Some((value, alpha)) = solidcraft_color::hex::parse(&hex.draft)
                     && (opacity.is_some() || alpha.is_none_or(|a| a == 255))
                 {
                     accepted_mixed = mixed;
@@ -203,11 +284,7 @@ fn color_popover_with_opacity(ui: &mut Ui, rgb: &mut [u8; 3], mut opacity: Optio
                 }
             });
         } else {
-            let spin = if linear {
-                Spin { max: 1.0, step: 0.01, speed: 0.003, decimals: 3 }
-            } else {
-                Spin { max: 255.0, step: 1.0, speed: 0.5, decimals: 0 }
-            };
+            let spin = Spin::channel(linear);
             ui.columns(3, |columns| {
                 // Named like H, S and V: "R" alone doesn't say red in every language (#10201).
                 for ((ui, channel), (name, tip)) in
@@ -229,49 +306,25 @@ fn color_popover_with_opacity(ui: &mut Ui, rgb: &mut [u8; 3], mut opacity: Optio
         }
         // Only graphical edits convert HSV back to RGB. Typed byte values stay exact.
         let mut graphical_edit = false;
-        // Hue in degrees, saturation and value in percent, of the same gamma HSV the square shows.
-        const HSV: [(&str, &str, f64); 3] = [("H", "color.hue", 360.0), ("S", "color.saturation", 100.0), ("V", "color.value", 100.0)];
-        let mut hsv_fields = [hsv.h, hsv.s, hsv.v].iter().zip(HSV).map(|(v, (_, _, max))| f64::from(*v) * max).collect::<Vec<_>>();
+        // The same gamma HSV the square shows, scaled for the active number format.
+        let hsv_spins = Spin::hsv(hexadecimal, linear);
+        let mut hsv_fields = [hsv.h, hsv.s, hsv.v].iter().zip(hsv_spins).map(|(v, (_, _, spin))| f64::from(*v) * spin.max).collect::<Vec<_>>();
         let mut hsv_edited = false;
         ui.columns(3, |columns| {
-            for ((ui, value), (name, tip, max)) in columns.iter_mut().zip(hsv_fields.iter_mut()).zip(HSV) {
-                hsv_edited |= spin_channel(ui, name, Some(solidcraft_ui_text::tr(tip)), value, Spin { max, step: 1.0, speed: 0.5, decimals: 0 });
+            for ((ui, value), (name, tip, spin)) in columns.iter_mut().zip(hsv_fields.iter_mut()).zip(hsv_spins) {
+                hsv_edited |= spin_channel(ui, name, Some(solidcraft_ui_text::tr(tip)), value, spin);
             }
         });
         if hsv_edited {
             let unit = |at: usize| {
-                let (value, max) = (hsv_fields.get(at).copied().unwrap_or(0.0), HSV.get(at).map_or(1.0, |h| h.2));
+                let (value, max) = (hsv_fields.get(at).copied().unwrap_or(0.0), hsv_spins.get(at).map_or(1.0, |h| h.2.max));
                 if value.is_finite() { (value / max).clamp(0.0, 1.0) as f32 } else { 0.0 }
             };
             (hsv.h, hsv.s, hsv.v) = (unit(0), unit(1), unit(2));
             graphical_edit = true;
         }
         let width = dimension(ui.available_width());
-        let (square, response) = ui.allocate_exact_size(vec2(width, t.control_height * 7.0 + t.space_4), Sense::click_and_drag());
-        if (response.clicked() || response.dragged())
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            hsv.s = ((pos.x - square.left()) / square.width()).clamp(0.0, 1.0);
-            hsv.v = (1.0 - (pos.y - square.top()) / square.height()).clamp(0.0, 1.0);
-            graphical_edit = true;
-        }
-        gradient(ui, square, |x, y| Color32::from(HsvaGamma { h: hsv.h, s: x, v: 1.0 - y, a: 1.0 }));
-        marker(ui, pos2(square.left() + hsv.s * square.width(), square.bottom() - hsv.v * square.height()), t.space_6);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, ui.is_enabled(), solidcraft_ui_text::tr("color.saturation_value")));
-        publish("color:sv", &response);
-        response.backing_on_hover_text(solidcraft_ui_text::tr("color.saturation_value"));
-        let (hue, response) = ui.allocate_exact_size(vec2(width, t.space_14), Sense::click_and_drag());
-        if (response.clicked() || response.dragged())
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            hsv.h = ((pos.x - hue.left()) / hue.width()).clamp(0.0, 1.0);
-            graphical_edit = true;
-        }
-        gradient(ui, hue, |x, _| Color32::from(HsvaGamma { h: x, s: 1.0, v: 1.0, a: 1.0 }));
-        marker(ui, pos2(hue.left() + hsv.h * hue.width(), hue.center().y), t.space_8);
-        response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(hsv.h), solidcraft_ui_text::tr("color.hue")));
-        publish("color:hue", &response);
-        response.backing_on_hover_text(solidcraft_ui_text::tr("color.hue"));
+        graphical_edit |= color_gradients(ui, &mut hsv, width, t.control_height * 7.0 + t.space_4);
         if graphical_edit {
             let c = Color32::from(hsv);
             *rgb = [c.r(), c.g(), c.b()];
@@ -343,12 +396,12 @@ impl HexEdit {
     }
 
     fn set(&mut self, rgb: [u8; 3], opacity: Option<f64>) {
-        let [r, g, b] = rgb;
-        self.accepted = format!("#{r:02x}{g:02x}{b:02x}");
-        if self.alpha {
+        self.accepted = if self.alpha {
             let a = (opacity.unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round() as u8;
-            self.accepted.push_str(&format!("{a:02x}"));
-        }
+            solidcraft_color::hex::format_alpha(rgb, a)
+        } else {
+            solidcraft_color::hex::format(rgb)
+        };
         self.draft.clone_from(&self.accepted);
         self.rgb = rgb;
         self.opacity = opacity;
@@ -365,15 +418,6 @@ impl HexEdit {
     }
 }
 
-fn parse_hex(text: &str) -> Option<([u8; 3], Option<u8>)> {
-    let digits = text.strip_prefix('#')?;
-    if !matches!(digits.len(), 6 | 8) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let byte = |at: usize| digits.get(at..at + 2).and_then(|value| u8::from_str_radix(value, 16).ok());
-    Some(([byte(0)?, byte(2)?, byte(4)?], if digits.len() == 8 { Some(byte(6)?) } else { None }))
-}
-
 /// How a channel number edits: its range `0..=max`, the step of its step buttons, the drag
 /// speed and the decimals shown.
 #[derive(Clone, Copy)]
@@ -382,6 +426,25 @@ struct Spin {
     step: f64,
     speed: f64,
     decimals: usize,
+}
+
+impl Spin {
+    const BYTE: Self = Self { max: 255.0, step: 1.0, speed: 0.5, decimals: 0 };
+    const UNIT: Self = Self { max: 1.0, step: 0.01, speed: 0.003, decimals: 3 };
+    const PERCENT: Self = Self { max: 100.0, step: 1.0, speed: 0.5, decimals: 0 };
+    const DEGREES: Self = Self { max: 360.0, step: 1.0, speed: 0.5, decimals: 0 };
+
+    /// R, G and B: bytes in U8, 0 to 1 in F.
+    fn channel(linear: bool) -> Self {
+        if linear { Self::UNIT } else { Self::BYTE }
+    }
+
+    /// H, S and V with their tooltip keys. H is in degrees in every format. S and V follow R, G
+    /// and B; Hex shows no R, G and B numbers, so there S and V are in percent (#10201).
+    fn hsv(hexadecimal: bool, linear: bool) -> [(&'static str, &'static str, Self); 3] {
+        let sv = if hexadecimal { Self::PERCENT } else { Self::channel(linear) };
+        [("H", "color.hue", Self::DEGREES), ("S", "color.saturation", sv), ("V", "color.value", sv)]
+    }
 }
 
 /// One channel of the popover: its name above a drag field (drag, or click and type) and a pair
@@ -526,7 +589,7 @@ fn recent_row(ui: &mut Ui, width: f32) -> Option<[u8; 3]> {
                 stroke,
                 egui::StrokeKind::Inside,
             );
-            let hex = format!("#{r:02x}{g:02x}{b:02x}");
+            let hex = solidcraft_color::hex::format([r, g, b]);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &hex));
             publish(&format!("color:recent:{slot}"), &response);
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand).backing_on_hover_text(&hex);
@@ -536,6 +599,37 @@ fn recent_row(ui: &mut Ui, width: f32) -> Option<[u8; 3]> {
         }
     });
     picked
+}
+
+fn color_gradients(ui: &mut Ui, hsv: &mut HsvaGamma, width: f32, height: f32) -> bool {
+    let t = Tokens::get();
+    let mut graphical_edit = false;
+    let (square, response) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+    if (response.clicked() || response.dragged())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        hsv.s = ((pos.x - square.left()) / square.width()).clamp(0.0, 1.0);
+        hsv.v = (1.0 - (pos.y - square.top()) / square.height()).clamp(0.0, 1.0);
+        graphical_edit = true;
+    }
+    gradient(ui, square, |x, y| Color32::from(HsvaGamma { h: hsv.h, s: x, v: 1.0 - y, a: 1.0 }));
+    marker(ui, pos2(square.left() + hsv.s * square.width(), square.bottom() - hsv.v * square.height()), t.space_6);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, ui.is_enabled(), solidcraft_ui_text::tr("color.saturation_value")));
+    publish("color:sv", &response);
+    response.backing_on_hover_text(solidcraft_ui_text::tr("color.saturation_value"));
+    let (hue, response) = ui.allocate_exact_size(vec2(width, t.space_14), Sense::click_and_drag());
+    if (response.clicked() || response.dragged())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        hsv.h = ((pos.x - hue.left()) / hue.width()).clamp(0.0, 1.0);
+        graphical_edit = true;
+    }
+    gradient(ui, hue, |x, _| Color32::from(HsvaGamma { h: x, s: 1.0, v: 1.0, a: 1.0 }));
+    marker(ui, pos2(hue.left() + hsv.h * hue.width(), hue.center().y), t.space_8);
+    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(hsv.h), solidcraft_ui_text::tr("color.hue")));
+    publish("color:hue", &response);
+    response.backing_on_hover_text(solidcraft_ui_text::tr("color.hue"));
+    graphical_edit
 }
 
 fn marker(ui: &Ui, at: egui::Pos2, radius: f32) {

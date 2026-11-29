@@ -31,7 +31,10 @@ fn profile_selection(value: &Value) -> Option<ProfileSel> {
                 points: values.iter().map(|v| serde_json::from_value(v["point"].clone()).ok()).collect::<Option<_>>()?,
             });
         }
-        Some(ProfileSel::Curves { loops: values.iter().map(|v| serde_json::from_value(v["curves"].clone()).ok()).collect::<Option<_>>()? })
+        Some(ProfileSel::Curves {
+            loops: values.iter().map(|v| serde_json::from_value(v["curves"].clone()).ok()).collect::<Option<_>>()?,
+            sides: Vec::new(),
+        })
     })
 }
 

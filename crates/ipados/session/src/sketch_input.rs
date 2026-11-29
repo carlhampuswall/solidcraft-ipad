@@ -609,14 +609,13 @@ impl Viewport {
         } else {
             match state.tool.as_str() {
                 "sketch.point" => {
-                    // Endpoint references are not point-command arguments.
-                    // Coordinates plus connect create a new coincident point.
+                    // Keep a separately selectable point when the Pencil lands on a snap.
                     let point = if automatic && last.argument.as_str().is_some_and(|s| s.starts_with("mid:") || s.starts_with("on:")) {
                         last.argument.clone()
                     } else {
                         json!([last.at.x, last.at.y])
                     };
-                    ("sketch.point".into(), json!({"point":point,"connect":automatic}))
+                    ("sketch.point".into(), json!({"point":point,"connect":automatic,"keep_separate":true}))
                 }
                 "select" | "sketch.move" => {
                     let (entity, from, with) = state.moving.as_ref().ok_or_else(|| error("sketch", "Select geometry to move"))?;

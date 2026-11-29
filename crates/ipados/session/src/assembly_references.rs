@@ -106,7 +106,13 @@ fn check_origin(doc: &Document, state: &ModelState, origin: &JointOrigin) -> Res
     let centre = Vec3::new(frame[3][0], frame[3][1], frame[3][2]);
     match &origin.snap {
         Snap::Point { .. } | Snap::Frame { .. } => {}
-        Snap::Plane { x, .. } | Snap::Axis { x, .. } => check_x(doc, state, component, x, centre)?,
+        Snap::Plane { x, .. } | Snap::Axis { x, .. } | Snap::SketchPoint { x, .. } => check_x(doc, state, component, x, centre)?,
+        Snap::BetweenFaces { snap, .. } => {
+            // The shared resolver already checks both named walls and rejects nested midplanes.
+            if let Some(inner) = snap {
+                check_origin(doc, state, &JointOrigin::new(part, inner.as_ref().clone()))?;
+            }
+        }
         Snap::FaceCenter { pick, face, x } => {
             let name = saved_name(face, "planar face")?;
             let (body, index) = exact_face(doc, state, component, name, *pick)?;

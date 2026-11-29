@@ -496,7 +496,7 @@ fn display_polyline_midpoint(points: &[solidcore_record::Vec3]) -> Option<solidc
 pub(crate) fn profile_reference(sketch: &solidcraft_engine::doc::SolvedSketch, indices: &[usize]) -> Result<Value, AdapterError> {
     let captured = capture_profile_selection(sketch, indices).map_err(|e| error("profile", e.to_string()))?;
     let profiles = match captured {
-        ProfileSel::Curves { loops } => json!(loops.iter().map(|curves| json!({"curves":curves})).collect::<Vec<_>>()),
+        ProfileSel::Curves { loops, .. } => json!(loops.iter().map(|curves| json!({"curves":curves})).collect::<Vec<_>>()),
         ProfileSel::All => json!("all"),
         ProfileSel::Indices { indices } => json!(indices),
         ProfileSel::Points { points } => json!(points.iter().map(|point| json!({"point":point})).collect::<Vec<_>>()),
@@ -576,7 +576,7 @@ impl SessionAdapter {
             let value = &source["profiles"];
             let selection = serde_json::from_value::<ProfileSel>(value.clone()).ok().or_else(|| {
                 let loops = value.as_array()?.iter().map(|value| serde_json::from_value(value["curves"].clone()).ok()).collect::<Option<Vec<_>>>()?;
-                Some(ProfileSel::Curves { loops })
+                Some(ProfileSel::Curves { loops, sides: Vec::new() })
             });
             if let Some(indices) = selection.and_then(|selection| solidcraft_engine::doc::profile_selection_indices(sketch, &selection).ok()) {
                 for profile in indices.iter().take(256).filter_map(|index| sketch.profiles.get(*index)) {
@@ -712,6 +712,12 @@ impl SessionAdapter {
             if !reattach {
                 let inspect = context.execute("timeline.inspect", json!({"feature":id}))?.value;
                 params = inspect["definition"].clone();
+                // The form edits feature inputs. Output names stay with the existing feature
+                // unless an edit explicitly requests new names.
+                if let Some(fields) = params.as_object_mut() {
+                    fields.remove("body_names");
+                    fields.remove("requested_body_names");
+                }
             }
             // Offer only geometry before the edited feature. No authoritative marker is moved.
             context.execute("timeline.roll_to", json!({"position":position}))?;
@@ -753,8 +759,7 @@ impl SessionAdapter {
         } else if reattach {
             context.sketch_attachment_form(&mut edit)?;
         } else if feature.is_some() {
-            // A complete native definition is retained unchanged. Only real expression
-            // leaves are exposed; reference payloads are never rewritten as display IDs.
+            // Preserve native references. Expose editable expression leaves as fields.
             let inputs = self.session.doc.feature(feature.unwrap_or_default()).map(|f| f.kind.inputs()).unwrap_or_default();
             let rows = self.session.doc.param_rows();
             let input_names = self.session.doc.feature(feature.unwrap_or_default()).map(|f| f.param_names.clone()).unwrap_or_default();
@@ -1102,7 +1107,7 @@ impl SessionAdapter {
                     .iter()
                     .map(|v| v["curves"].as_array().and_then(|a| a.iter().map(|v| v.as_str().map(str::to_string)).collect::<Option<Vec<_>>>()))
                     .collect::<Option<Vec<_>>>()?;
-                Some(ProfileSel::Curves { loops })
+                Some(ProfileSel::Curves { loops, sides: Vec::new() })
             })?;
             let indices = solidcraft_engine::doc::profile_selection_indices(ss, &selection).ok()?;
             let centre = ss.profiles.get(*indices.first()?)?.region.interior_point();
@@ -2337,6 +2342,7 @@ impl SessionAdapter {
             mesh: source.mesh.clone(),
             color,
             opacity,
+            shown: source.shown,
             face_colors: Vec::new(),
             closed: source.closed,
             hatch: source.hatch,
@@ -2364,6 +2370,7 @@ impl SessionAdapter {
                     mesh: source.mesh.clone(),
                     color: source.color,
                     opacity: source.opacity,
+                    shown: source.shown,
                     face_colors: source.face_colors.clone(),
                     closed: source.closed,
                     hatch: source.hatch,
@@ -2413,6 +2420,7 @@ impl SessionAdapter {
                     color,
                     face_colors: Vec::new(),
                     opacity: if *operation == Operation::Cut { 0.38 } else { 1.0 },
+                    shown: 1.0,
                 });
                 names.push(String::new());
             }
@@ -2431,21 +2439,12 @@ impl SessionAdapter {
         let model = Arc::get_mut(&mut prepared.model).ok_or_else(|| error("preview", "Prepared scene must be uniquely owned."))?;
         let compound = self.replaces_extrusion_profile(edit, &prepared.params);
         let history = compound.then(|| {
-            let mut doc = self.session.doc.clone();
+            let label = solidcraft_engine::find_command("timeline.edit").map_or("Edit Feature", |command| command.label);
+            let mut before = solidcraft_engine::Snapshot::of(&self.session, label);
             if edit.rollback {
-                Arc::make_mut(&mut doc).marker = None;
+                Arc::make_mut(&mut before.doc).marker = None;
             }
-            (
-                self.session.undo.clone(),
-                solidcraft_engine::Snapshot {
-                    label: solidcraft_engine::find_command("timeline.edit").map_or("Edit Feature", |command| command.label).into(),
-                    doc,
-                    active_sketch: self.session.active_sketch,
-                    pending_moves: self.session.pending_moves.clone(),
-                    visibility: self.session.visibility.clone(),
-                    section: None,
-                },
-            )
+            (self.session.undo.clone(), before)
         });
         self.session.accept_commands(transaction)?;
         if let Some((mut undo, before)) = history {
