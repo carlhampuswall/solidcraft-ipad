@@ -47,6 +47,7 @@ Rust checks used 1.99.1. Logs are in `target/upstream-20261129-052/`.
 | --- | --- |
 | Rust formatting and whitespace against the upstream parent | Passed |
 | Assets, icons, licences, lists, skills, layers, UI containers, and mesh decisions | Passed |
+| App geometry against the upstream merge parent | Passed on the merge commit |
 | Pending-format merge and fold harness | Passed, with synthetic folds into design v76 and drawing v13 |
 | Document regression tests | 68 format tests and 9 feature-walk tests passed |
 | iPadOS CAD dependency boundary | Passed for 42 shared crates and 465 resolved CAD packages |
@@ -62,8 +63,7 @@ The kernel still refuses the smooth edge at `(20, 2, 10)` in the tangent
 chamfer regression. The [0.44.0 integration](UPSTREAM-INTEGRATION-2026-11-17-044.md)
 records the same refusal. The regression remains enabled.
 
-The final unsigned iPad relink used a temporary DWARF build setting instead of
-regenerating the separate debug-symbol bundle. The linker reported that the
-Rust unwind data exceeded its compact-table limit.
+The final unsigned iPad relink used a temporary in-binary DWARF setting. The
+linker reported that the Rust unwind data exceeded its compact-table limit.
 
 Full engine CI and device acceptance remain pending for release qualification.
