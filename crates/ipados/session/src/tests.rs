@@ -1,7 +1,7 @@
 use super::*;
 use crate::picking::project;
-use solidcore_record::Vec3;
 use solidcraft_engine::doc::FeatureKind;
+use solidcraft_engine::kernel::api::{Plane, Vec2, Vec3};
 
 fn metrics(w: f64, h: f64, scale: f64) -> ViewportMetrics {
     ViewportMetrics { width_points: w, height_points: h, scale, origin_points: [0.0; 2] }
@@ -102,7 +102,7 @@ fn viewport_grid_toggle_preserves_references_camera_model_and_history_in_3d_and_
     viewport.begin_update(2);
     assert!(viewport.install(2, adapter.snapshot().unwrap()));
     assert!(viewport.snapshot().unwrap().guides.grid.is_empty(), "hidden survives theme and scene changes");
-    viewport.command("view.sketch_plane", &json!({"plane":solidcore_record::Plane::XY})).unwrap();
+    viewport.command("view.sketch_plane", &json!({"plane":Plane::XY})).unwrap();
     assert!(viewport.snapshot().unwrap().guides.grid.is_empty(), "the same toggle applies to planar sketch views");
     viewport.command("view.grid", &json!({"visible":true})).unwrap();
     assert!(!viewport.snapshot().unwrap().guides.grid.is_empty());
@@ -144,7 +144,6 @@ fn viewport_horizontal_grid_remains_on_the_ground_at_every_orbit_angle() {
 
 #[test]
 fn viewport_vertical_grid_is_additive_optional_and_validated_atomically() {
-    use solidcore_record::Plane;
     let mut engine = SessionAdapter::new();
     let mut view = Viewport::default();
     view.set_metrics(metrics(800., 600., 2.)).unwrap();
@@ -238,8 +237,6 @@ fn viewport_integrated_axes_follow_the_visible_grid_plane_and_world_up_axis() {
 
 #[test]
 fn viewport_axes_are_muted_and_vibrant_preference_restores_opacity_without_changing_geometry() {
-    use solidcore_record::Plane;
-
     let mut engine = SessionAdapter::new();
     let mut view = Viewport::default();
     view.set_metrics(metrics(800., 600., 2.)).unwrap();
@@ -355,7 +352,6 @@ fn viewport_integrated_axes_preference_retains_legacy_defaults_and_validates_ato
 
 #[test]
 fn viewport_integrated_axes_use_sketch_plane_world_colours_and_keep_offset_local_guides() {
-    use solidcore_record::Plane;
     let offset = Plane::new(Vec3::new(5., 6., 7.), Vec3::Y, Vec3::Z).unwrap();
     let tilted = Plane::new(Vec3::new(5., 6., 7.), Vec3::new(1., 1., 0.), Vec3::Z).unwrap();
     for (plane, expected) in [(Plane::XZ, [true, false, true]), (Plane::YZ, [false, true, true]), (offset, [false; 3]), (tilted, [false; 3])] {
@@ -1068,16 +1064,8 @@ fn finished_profile_pencil_selection_seeds_the_exact_extrusion_region() {
     adapter.execute("sketch.rectangle.two_point", json!({"p0":[-30,-10],"p1":[-10,10]})).unwrap();
     adapter.execute("sketch.rectangle.two_point", json!({"p0":[10,-5],"p1":[30,5]})).unwrap();
     adapter.execute("sketch.finish", json!({})).unwrap();
-    let index = adapter
-        .session
-        .world_state()
-        .unwrap()
-        .sketch(sketch)
-        .unwrap()
-        .profiles
-        .iter()
-        .position(|p| p.region.contains(solidcore_record::Vec2::new(20., 0.)))
-        .unwrap();
+    let index =
+        adapter.session.world_state().unwrap().sketch(sketch).unwrap().profiles.iter().position(|p| p.region.contains(Vec2::new(20., 0.))).unwrap();
     let mut view = Viewport::default();
     view.set_metrics(metrics(800., 600., 2.)).unwrap();
     view.begin_update(1);
@@ -1114,7 +1102,7 @@ fn finished_profile_projected_partition_wins_over_the_overlapping_source_sketch(
     let world = adapter.session.world_state().unwrap();
     let profiles = &world.sketch(sketch).unwrap().profiles;
     assert_eq!(profiles.len(), 2, "ordinary projected lines must partition the sketch");
-    let index = profiles.iter().position(|p| p.region.contains(solidcore_record::Vec2::new(-15., 0.))).unwrap();
+    let index = profiles.iter().position(|p| p.region.contains(Vec2::new(-15., 0.))).unwrap();
     assert!((profiles[index].area - 200.).abs() < 1e-6);
     // Feature recency alone must not decide which overlapping region wins.
     adapter.execute("sketch.create", json!({"plane":"XY","name":"Later outline"})).unwrap();
@@ -1182,16 +1170,8 @@ fn finished_profile_selection_refresh_keeps_distance_and_replaces_the_region() {
     let mut params = edit.params.clone();
     params["distance"] = json!("7 mm");
     let edit = adapter.refresh_model(&edit, &[], Some(params)).unwrap();
-    let index = adapter
-        .session
-        .world_state()
-        .unwrap()
-        .sketch(sketch)
-        .unwrap()
-        .profiles
-        .iter()
-        .position(|p| p.region.contains(solidcore_record::Vec2::new(20., 0.)))
-        .unwrap();
+    let index =
+        adapter.session.world_state().unwrap().sketch(sketch).unwrap().profiles.iter().position(|p| p.region.contains(Vec2::new(20., 0.))).unwrap();
     let edit = adapter.refresh_model(&edit, &[Sel::Profile { sketch, index }], None).unwrap();
     assert_eq!(edit.params["distance"], "7 mm");
     assert!(!edit.params["profile"].is_null(), "canvas reselection must populate the form");
@@ -1218,7 +1198,7 @@ fn finished_profile_picking_respects_holes_visibility_depth_filters_and_stale_sc
     for perspective in [false, true] {
         view.command("view.perspective", &json!({"enabled":perspective})).unwrap();
         for local in [[0., 0.], [10., 0.]] {
-            let local = solidcore_record::Vec2::new(local[0], local[1]);
+            let local = Vec2::new(local[0], local[1]);
             let expected = ss.profiles.iter().position(|p| p.region.contains(local)).unwrap();
             assert_eq!(view.pick(point(&view, ss.plane.to_world(local)), None), Some(Sel::Profile { sketch, index: expected }));
         }
@@ -2494,10 +2474,10 @@ fn sketch_rotation_snap_uses_sketch_axes_in_both_directions_and_preserves_free_r
                 for error in [-2.0_f64, 2.0] {
                     // Preview an arbitrary face basis as well as the principal planes.
                     let plane = match plane_name {
-                        "XZ" => solidcore_record::Plane::XZ,
-                        "YZ" => solidcore_record::Plane::YZ,
-                        "rotated" => solidcore_record::Plane::new(Vec3::new(12., 7., -3.), Vec3::new(1., 2., 3.), Vec3::new(2., -1., 0.)).unwrap(),
-                        _ => solidcore_record::Plane::XY,
+                        "XZ" => Plane::XZ,
+                        "YZ" => Plane::YZ,
+                        "rotated" => Plane::new(Vec3::new(12., 7., -3.), Vec3::new(1., 2., 3.), Vec3::new(2., -1., 0.)).unwrap(),
+                        _ => Plane::XY,
                     };
                     let mut view = Viewport::default();
                     view.set_metrics(metrics(800., 600., 2.)).unwrap();
@@ -2614,7 +2594,7 @@ fn two_finger_twist_preserves_anchor_and_rejects_hostile_navigation() {
     let (_, mut view) = proof();
     let screen = [300.0, 220.0];
     let (x, y, _) = view.camera.basis();
-    let pivot = view.plane_point(screen, solidcore_record::Plane { origin: view.camera.target, x, y }).unwrap();
+    let pivot = view.plane_point(screen, Plane { origin: view.camera.target, x, y }).unwrap();
     let camera = view.camera;
     view.command("view.navigate", &json!({"motion":"roll","angle":0.7,"anchor_points":screen})).unwrap();
     let after = point(&view, pivot);
@@ -4081,7 +4061,7 @@ fn sketch_resize_preserves_circle_cut_split_by_projected_face_edges() {
         .profiles
         .iter()
         .enumerate()
-        .filter(|(_, profile)| (profile.region.interior_point() - solidcore_record::Vec2::new(80., 80.)).len() < 45.)
+        .filter(|(_, profile)| (profile.region.interior_point() - Vec2::new(80., 80.)).len() < 45.)
         .map(|(index, _)| Sel::Profile { sketch: top, index })
         .collect();
     assert_eq!(selected.len(), 2);
@@ -4238,7 +4218,7 @@ fn sketch_plane_preview_uses_upstream_transform_and_never_adds_history() {
     adapter.execute("sketch.create", json!({"plane":plane})).unwrap();
     adapter.execute("sketch.line", json!({"points":[[0,0],[10,0]]})).unwrap();
     let sk = adapter.sketch_snapshot().unwrap();
-    assert_eq!(sk.plane.to_world(solidcore_record::Vec2::new(10., 0.)), Vec3::new(5., 16., 7.));
+    assert_eq!(sk.plane.to_world(Vec2::new(10., 0.)), Vec3::new(5., 16., 7.));
     let view = adapter.workspace(&[], false, false);
     assert_eq!(view["sketch"]["curves"][0]["type"], "line");
 }
@@ -4324,7 +4304,6 @@ fn origin_references_are_automatic_during_sketch_creation_without_changing_saved
 
 #[test]
 fn origin_plane_display_is_compact_neutral_spaced_and_restores_original_style() {
-    use solidcore_record::Plane;
     let mut engine = SessionAdapter::new();
     let document = engine.session.doc.clone();
     let mut view = Viewport::default();
@@ -4365,12 +4344,12 @@ fn origin_plane_display_is_compact_neutral_spaced_and_restores_original_style() 
             assert_eq!(frame.guides.meshes[0].color, color);
             let outline = frame.guides.lines.iter().find(|line| line.points.len() == 5 && line.points[..4] == positions[..]).unwrap();
             assert_eq!(outline.color, color);
-            let inside = plane.to_world(solidcore_record::Vec2::new(10., 10. * y_sign));
-            let outside = plane.to_world(solidcore_record::Vec2::new(20., 20. * y_sign));
+            let inside = plane.to_world(Vec2::new(10., 10. * y_sign));
+            let outside = plane.to_world(Vec2::new(20., 20. * y_sign));
             assert_eq!(view.pick_reference(point(&view, inside)), Some(Sel::Plane { name: name.into() }));
             assert_eq!(view.pick_reference(point(&view, outside)).is_some(), legacy);
             for local in [(0.5, 10.), (10., 0.5)] {
-                let gap = plane.to_world(solidcore_record::Vec2::new(local.0, local.1 * y_sign));
+                let gap = plane.to_world(Vec2::new(local.0, local.1 * y_sign));
                 assert_eq!(view.pick_reference(point(&view, gap)).is_some(), legacy, "the axis gap must not select {name}");
             }
             assert_eq!(view.diagnostic()["reference_labels"].as_array().unwrap().len(), usize::from(legacy));
@@ -4388,7 +4367,6 @@ fn origin_plane_display_is_compact_neutral_spaced_and_restores_original_style() 
 
 #[test]
 fn origin_planes_pick_with_finger_pencil_and_pointer_and_create_native_sketches() {
-    use solidcore_record::Plane;
     for (name, plane, world) in
         [("XY", Plane::XY, Vec3::new(10., 10., 0.)), ("XZ", Plane::XZ, Vec3::new(10., 0., 10.)), ("YZ", Plane::YZ, Vec3::new(0., 10., 10.))]
     {
@@ -4606,7 +4584,7 @@ fn origin_references_respect_explicit_topology_filters_and_native_construction_v
     view.command("view.origin", &json!({"visible":false})).unwrap();
     view.command("view.choose_sketch_plane", &json!({"reveal_hidden":false})).unwrap();
     let plane = engine.preview_sketch_plane(json!("Tilted")).unwrap();
-    let world = plane.to_world(solidcore_record::Vec2::new(15., 20.));
+    let world = plane.to_world(Vec2::new(15., 20.));
     let p = point(&view, world);
     for legacy in [false, true, false] {
         view.command("view.origin_style", &json!({"legacy":legacy})).unwrap();
@@ -4638,7 +4616,6 @@ fn sketch_input_fixture(plane: Value, tool: &str) -> (SessionAdapter, Viewport) 
 
 #[test]
 fn constraint_first_taps_apply_repeatedly_without_dragging_and_are_undoable() {
-    use solidcore_record::Vec2;
     for source in [InputSource::Pencil, InputSource::Finger, InputSource::Indirect] {
         let (mut engine, mut view) = sketch_input_fixture(json!("XY"), "select");
         for (id, points) in [("first", [[-30., -20.], [30., -10.]]), ("second", [[-30., 15.], [30., 25.]])] {
@@ -4680,7 +4657,6 @@ fn constraint_first_taps_apply_repeatedly_without_dragging_and_are_undoable() {
 
 #[test]
 fn constraint_first_pair_accumulates_without_multiple_selection_and_rejects_bad_picks() {
-    use solidcore_record::Vec2;
     for source in [InputSource::Pencil, InputSource::Finger, InputSource::Indirect] {
         let (mut engine, mut view) = sketch_input_fixture(json!("XY"), "select");
         engine.execute("sketch.line", json!({"points":[[-30,-20],[30,-10]],"ids":["first"],"infer":false,"connect":false})).unwrap();
@@ -4903,8 +4879,6 @@ fn constraint_first_preselection_cancellation_redundancy_and_lifecycle() {
 
 #[test]
 fn sketch_select_drags_free_points_and_edges_with_one_undo_step() {
-    use solidcore_record::Vec2;
-
     for source in [InputSource::Pencil, InputSource::Finger, InputSource::Indirect] {
         for (grab, delta) in [(Vec2::new(40., 20.), Vec2::new(10., 15.)), (Vec2::new(20., 20.), Vec2::new(0., 15.))] {
             let (mut engine, mut view) = sketch_input_fixture(json!("XY"), "select");
@@ -4953,7 +4927,7 @@ fn sketch_select_drag_moves_the_selected_group_and_single_selection_excludes_oth
         view.command("select.entity", &json!({"entity":{"type":"sketch_curve","id":"second"}})).unwrap();
         let snapshot = engine.snapshot().unwrap();
         let plane = snapshot.sketch.as_ref().unwrap().plane;
-        let screen = |xy| point(&view, plane.to_world(solidcore_record::Vec2::from(xy)));
+        let screen = |xy| point(&view, plane.to_world(Vec2::from(xy)));
         let start = screen([20., 20.]);
         let end = screen([20., 30.]);
         feed(&mut view, InputSource::Pencil, InputPhase::Began, 1, start, 1.);
@@ -4968,8 +4942,6 @@ fn sketch_select_drag_moves_the_selected_group_and_single_selection_excludes_oth
 
 #[test]
 fn sketch_select_drag_respects_partial_and_fixed_constraints() {
-    use solidcore_record::Vec2;
-
     for locked in [false, true] {
         let (mut engine, mut view) = sketch_input_fixture(json!("XY"), "select");
         engine.execute("sketch.line", json!({"points":[[0,20],[40,20]],"ids":["line"],"infer":false,"connect":false})).unwrap();
@@ -5069,13 +5041,12 @@ fn sketch_select_geometry_cancel_and_two_finger_navigation_reject_late_previews(
 
 fn sketch_tap(view: &mut Viewport, id: u64, xy: [f64; 2]) {
     let plane = view.model.as_ref().unwrap().sketch.as_ref().unwrap().plane;
-    let screen = point(view, plane.to_world(solidcore_record::Vec2::new(xy[0], xy[1])));
+    let screen = point(view, plane.to_world(Vec2::new(xy[0], xy[1])));
     feed(view, InputSource::Pencil, InputPhase::Began, id, screen, id as f64);
     feed(view, InputSource::Pencil, InputPhase::Ended, id, screen, id as f64 + 0.1);
 }
 #[test]
 fn sketch_point_taps_repeat_render_pick_and_roundtrip_with_one_undo_each() {
-    use solidcore_record::Vec2;
     for plane in ["XY", "XZ", "YZ"] {
         let (mut engine, mut view) = sketch_input_fixture(json!(plane), "sketch.point");
         assert!(engine.workspace(&[], false, false)["tools"].as_array().unwrap().iter().any(|t| t["id"] == "sketch.point" && t["enabled"] == true));
@@ -5128,7 +5099,7 @@ fn sketch_point_drag_preview_cancel_and_final_lift_are_atomic() {
     let history = engine.session.undo.len();
     let plane = engine.sketch_snapshot().unwrap().plane;
     for (phase, xy) in [(InputPhase::Began, [20., 15.]), (InputPhase::Moved, [35., 25.])] {
-        let at = point(&view, plane.to_world(solidcore_record::Vec2::new(xy[0], xy[1])));
+        let at = point(&view, plane.to_world(Vec2::new(xy[0], xy[1])));
         feed(&mut view, InputSource::Pencil, phase, 1, at, 1.);
     }
     let work = view.take_tool_work().unwrap();
@@ -5142,13 +5113,13 @@ fn sketch_point_drag_preview_cancel_and_final_lift_are_atomic() {
     assert_eq!(engine.session.undo.len(), history);
     assert_eq!(engine.sketch_snapshot().unwrap().sketch, original);
     for (phase, xy) in [(InputPhase::Began, [20., 15.]), (InputPhase::Moved, [35., 25.]), (InputPhase::Ended, [35., 25.])] {
-        let at = point(&view, plane.to_world(solidcore_record::Vec2::new(xy[0], xy[1])));
+        let at = point(&view, plane.to_world(Vec2::new(xy[0], xy[1])));
         feed(&mut view, InputSource::Pencil, phase, 2, at, 2.);
     }
     assert!(run_tool(&mut engine, &mut view));
     let sketch = engine.sketch_snapshot().unwrap().sketch;
     assert_eq!(sketch.points.len(), 2);
-    assert!(sketch.points.iter().any(|p| p.pos.dist(solidcore_record::Vec2::new(35., 25.)) < 1e-7));
+    assert!(sketch.points.iter().any(|p| p.pos.dist(Vec2::new(35., 25.)) < 1e-7));
     assert_eq!(engine.session.undo.len(), history + 1);
 }
 
@@ -5437,7 +5408,7 @@ fn sketch_line_finish_anchor_tracks_committed_endpoint_and_never_changes_geometr
             assert!(view.sketch_chain_end().is_none(), "hide while accepting geometry");
             assert!(run_tool(&mut engine, &mut view));
             let plane = view.model.as_ref().unwrap().sketch.as_ref().unwrap().plane;
-            let endpoint = plane.to_world(solidcore_record::Vec2::new(xy[0], xy[1]));
+            let endpoint = plane.to_world(Vec2::new(xy[0], xy[1]));
             let anchor = view.sketch_chain_end().unwrap();
             let expected = point(&view, endpoint);
             assert!((anchor[0] - expected[0]).abs() < 1e-6 && (anchor[1] - expected[1]).abs() < 1e-6);
@@ -5509,8 +5480,8 @@ fn sketch_circle_variants_preview_cancel_and_commit_once_on_each_plane() {
                     ([5., 0.], [10., 0.])
                 };
                 let plane = view.model.as_ref().unwrap().sketch.as_ref().unwrap().plane;
-                let from = point(&view, plane.to_world(solidcore_record::Vec2::from(start)));
-                let to = point(&view, plane.to_world(solidcore_record::Vec2::from(end)));
+                let from = point(&view, plane.to_world(Vec2::from(start)));
+                let to = point(&view, plane.to_world(Vec2::from(end)));
                 feed(&mut view, InputSource::Pencil, InputPhase::Began, 3, from, 3.);
                 feed(&mut view, InputSource::Pencil, InputPhase::Moved, 3, to, 3.1);
                 let work = view.take_tool_work().unwrap();
@@ -5996,8 +5967,6 @@ fn sketch_edge_readouts_preserve_radial_and_endpoint_dimensions_and_reference_va
 
 #[test]
 fn sketch_dimension_labels_drag_directly_with_preview_handles_and_one_undo_step() {
-    use solidcore_record::Vec2;
-
     for source in [InputSource::Pencil, InputSource::Finger, InputSource::Indirect] {
         let (mut engine, mut view) = sketch_input_fixture(json!("XY"), "select");
         engine.execute("sketch.line", json!({"points":[[0,0],[40,0]],"ids":["length"]})).unwrap();
@@ -6267,7 +6236,7 @@ fn sketch_fillet_corner_picking_previews_cancels_and_commits_one_undo_step() {
             view.install(2, engine.snapshot().unwrap());
             let original = engine.sketch_snapshot().unwrap();
             let undo = engine.session.undo.len();
-            let screen = point(&view, original.plane.to_world(solidcore_record::Vec2::new(20., 15.)));
+            let screen = point(&view, original.plane.to_world(Vec2::new(20., 15.)));
             feed(&mut view, source, InputPhase::Began, 1, screen, 1.);
             feed(&mut view, source, InputPhase::Ended, 1, screen, 1.1);
             assert!(matches!(view.selection(), [Sel::SketchPoint { .. }]), "{plane} {source:?}");
@@ -6353,7 +6322,6 @@ fn sketch_fillet_curve_pair_and_multiple_corners_use_engine_references() {
 
 #[test]
 fn sketch_fillet_live_selection_adds_and_removes_corners_and_drags_one_shared_radius() {
-    use solidcore_record::Vec2;
     for plane in ["XY", "XZ", "YZ"] {
         for source in [InputSource::Pencil, InputSource::Finger, InputSource::Indirect] {
             let (mut engine, mut view) = sketch_input_fixture(json!(plane), "select");
@@ -6540,8 +6508,8 @@ fn sketch_offset_drag_previews_a_chain_and_commits_one_undo_step_on_each_plane()
             let original = engine.sketch_snapshot().unwrap();
             let undo = engine.session.undo.len();
             assert!(engine.workspace(view.selection(), false, false)["tools"].as_array().unwrap().iter().any(|tool| tool["id"] == "sketch.offset"));
-            let start = point(&view, original.plane.to_world(solidcore_record::Vec2::new(0., 0.)));
-            let end = point(&view, original.plane.to_world(solidcore_record::Vec2::new(0., y)));
+            let start = point(&view, original.plane.to_world(Vec2::new(0., 0.)));
+            let end = point(&view, original.plane.to_world(Vec2::new(0., y)));
             feed(&mut view, InputSource::Pencil, InputPhase::Began, 1, start, 1.);
             feed(&mut view, InputSource::Pencil, InputPhase::Moved, 1, end, 2.);
             assert!(!run_tool(&mut engine, &mut view));
@@ -6727,7 +6695,7 @@ fn sketch_previous_tool_and_plane_preview_preserve_camera_and_modelling_history(
     let (mut engine, mut view) = proof();
     let camera = view.camera;
     let undo = engine.session.undo.len();
-    let plane = solidcore_record::Plane { origin: Vec3::new(5., 6., 7.), ..solidcore_record::Plane::YZ };
+    let plane = Plane { origin: Vec3::new(5., 6., 7.), ..Plane::YZ };
     view.command("view.sketch_plane", &json!({"plane":plane})).unwrap();
     assert!(view.camera.back().dot(plane.normal()) > 0.999);
     assert_eq!(engine.session.undo.len(), undo);
@@ -6860,7 +6828,6 @@ fn sketch_edit_and_native_roundtrip_preserve_unexposed_ellipse() {
 
 #[test]
 fn sketch_snapping_connects_nested_rectangle_edges_in_every_plane_and_zoom() {
-    use solidcore_record::Vec2;
     use solidcraft_engine::sketch::ConstraintKind;
     for plane in ["XY", "XZ", "YZ"] {
         for (height, scale, automatic) in [(60., 1., true), (160., 2., true), (60., 2., false)] {
@@ -6958,7 +6925,6 @@ fn sketch_snapping_ignores_hidden_geometry_at_endpoints_midpoints_edges_and_cros
 
 #[test]
 fn sketch_snapping_line_ends_stay_on_round_and_freeform_curves() {
-    use solidcore_record::Vec2;
     use solidcraft_engine::sketch::ConstraintKind;
     for curve in ["circle", "arc", "spline", "ellipse"] {
         let (mut engine, mut view) = sketch_input_fixture(json!("XY"), "sketch.line");
@@ -10285,7 +10251,7 @@ fn plane_grips_drag_copies_in_two_world_axes_and_preserve_the_other_expression()
             let grips = view.move_handles().unwrap();
             assert_eq!(grips.hit(point(&view, pivot)), Some(crate::move_handles::MoveGrip::Free));
             let start = serde_json::from_value(grips.positions()[key].clone()).unwrap();
-            let plane = solidcore_record::Plane { origin: pivot, x: u, y: v };
+            let plane = Plane { origin: pivot, x: u, y: v };
             let delta = u * 5.4 - v * 3.4;
             let snapped = if view.drag_step_mm > 0. { u * 6. - v * 4. } else { delta };
             let end = point(&view, view.plane_point(start, plane).unwrap() + delta);
@@ -10324,7 +10290,7 @@ fn top_view_exposes_only_the_face_on_plane_grip() {
     assert!(positions["plane_xy"].is_array());
     assert!(positions["plane_yz"].is_null() && positions["plane_zx"].is_null());
     let xy = serde_json::from_value(positions["plane_xy"].clone()).unwrap();
-    assert_eq!(handles.hit(xy), Some(crate::move_handles::MoveGrip::Plane(solidcore_record::Plane::XY)));
+    assert_eq!(handles.hit(xy), Some(crate::move_handles::MoveGrip::Plane(Plane::XY)));
 }
 
 #[test]
@@ -12884,6 +12850,7 @@ fn connected_edge_solid_groups_stay_in_the_picked_body_and_exclude_polyline_midd
         mesh: mesh.clone(),
         color: Rgb(100, 100, 100),
         face_colors: Vec::new(),
+        finish: None,
         opacity: 1.,
         shown: 1.,
         closed: true,

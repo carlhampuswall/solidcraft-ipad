@@ -2,8 +2,8 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use serde_json::{Value, json};
-use solidcore_record::Vec3;
 use solidcraft_engine::geom::prelude::*;
+use solidcraft_engine::kernel::api::Vec3;
 use solidcraft_engine::{
     Sel,
     doc::{FeatureKind, ProfileSel, profile_selection_indices},

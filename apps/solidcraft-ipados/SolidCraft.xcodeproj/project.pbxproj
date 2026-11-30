@@ -71,7 +71,7 @@
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = ();
-			inputPaths = ("$(SRCROOT)/scripts/generate-locales.py", "$(SRCROOT)/scripts/generate-icons.py", "$(SRCROOT)/../../assets/locales", "$(SRCROOT)/../../crates/look/icons/design", "$(SRCROOT)/../../crates/engine/src/cmd");
+			inputPaths = ("$(SRCROOT)/scripts/generate-locales.py", "$(SRCROOT)/scripts/generate-icons.py", "$(SRCROOT)/../../assets/locales", "$(SRCROOT)/../../crates/look/icons/design", "$(SRCROOT)/../../crates/color/inputs/palette.toml", "$(SRCROOT)/../../crates/engine/src/cmd");
 			name = "Compile native messages and SolidCraft icons";
 			outputPaths = ("$(DERIVED_FILE_DIR)/ipados-foundation.json", "$(TEMP_DIR)/SolidCraftIcons.xcassets", "$(TEMP_DIR)/SolidCraftCommandIcons.json");
 			runOnlyForDeploymentPostprocessing = 0;

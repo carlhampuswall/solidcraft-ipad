@@ -4,7 +4,7 @@ use solidcraft_engine::geom::prelude::*;
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use solidcore_record::Vec3;
+use solidcraft_engine::kernel::api::Vec3;
 use solidcraft_engine::{Sel, occurrences::OccurrencePlacement};
 
 use crate::{AdapterError, ModelEdit, PreparedModel, SessionAdapter, error};

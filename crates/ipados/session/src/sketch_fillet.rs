@@ -2,8 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
-use solidcore_record::Vec2;
 use solidcraft_engine::geom::prelude::*;
+use solidcraft_engine::kernel::api::Vec2;
 use solidcraft_engine::{
     Sel,
     sketch::{ConstraintKind, CurveKind, Sketch},

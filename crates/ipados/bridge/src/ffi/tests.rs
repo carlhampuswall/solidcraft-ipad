@@ -1815,12 +1815,21 @@ fn assembly_instancing_preserves_glass_and_face_appearance_fallbacks() {
     let _serial = isolated_registry();
     let id = sc_session_create();
     engine_command(id, "component.create", json!({"name":"Styled","grounded":false}));
-    for (name, x) in [("Plain", 0), ("Glass", 5), ("Faces", 10)] {
+    for (name, x) in [("Plain", 0), ("Glass", 5), ("Faces", 10), ("Metal", 15)] {
         engine_command(id, "solid.box", json!({"length":2,"width":2,"height":2,"corner":[x,0,0],"body_name":name,"operation":"new"}));
     }
     engine_command(id, "component.activate", json!({"component":0}));
     engine_command(id, "appearance.assign", json!({"bodies":["Glass"],"color":[200,150,120],"opacity":0.4}));
-    engine_command(id, "appearance.assign", json!({"body":"Faces","faces":[[11,1,2]],"color":[40,170,80]}));
+    engine_command(
+        id,
+        "appearance.assign",
+        json!({"body":"Faces","faces":[[11,1,2]],"color":[40,170,80],"pbr":{"metallic":0.0,"roughness":0.75,"dielectric_ior":1.5}}),
+    );
+    engine_command(
+        id,
+        "appearance.assign",
+        json!({"bodies":["Metal"],"color":[40,170,80],"pbr":{"metallic":1.0,"roughness":0.25,"dielectric_ior":1.5}}),
+    );
     let entry = lookup(id).unwrap();
     let snapshot = entry.viewport.lock().unwrap().snapshot().unwrap();
     assert_eq!(snapshot.model.scene.meshes.iter().filter(|mesh| mesh.glass()).count(), 1);
@@ -1830,7 +1839,10 @@ fn assembly_instancing_preserves_glass_and_face_appearance_fallbacks() {
     assert_eq!(gpu.instanced[0].count(), 1);
     assert_eq!(gpu.blocks.len(), 1);
     assert!(!gpu.blocks[0].bytes.opaque.is_empty() && !gpu.blocks[0].bytes.glass.is_empty());
-    assert!(gpu.palette.entries().contains(&[40, 170, 80, 255]), "face appearance stays in the shared fallback palette");
+    let finishes: Vec<_> =
+        gpu.palette.entries().iter().zip(gpu.palette.materials()).filter(|(color, _)| **color == [40, 170, 80, 255]).map(|(_, m)| m).collect();
+    assert!(finishes.iter().any(|m| m.pbr && m.metallic == 0.0 && m.roughness == 0.75), "face finish survives the shared scene conversion");
+    assert!(finishes.iter().any(|m| m.pbr && m.metallic == 1.0 && m.roughness == 0.25), "body finish stays distinct at the same colour");
     assert!(gpu.palette.entries().contains(&[200, 150, 120, 102]), "glass colour and opacity remain intact");
     assert_eq!(sc_session_destroy(id), 0);
 }

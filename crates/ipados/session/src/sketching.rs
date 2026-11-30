@@ -1,7 +1,7 @@
 //! Presentation of native sketch state. The upstream model/solver remain authoritative.
 use serde_json::{Value, json};
-use solidcore_record::{Plane, Vec2};
 use solidcraft_engine::geom::prelude::*;
+use solidcraft_engine::kernel::api::{Plane, Vec2};
 use solidcraft_engine::{
     Sel,
     sketch::{Analysis, ConstraintKind, CurveKind, Hold, Sketch, measure_dimension, solve_with},
@@ -224,7 +224,7 @@ impl SessionAdapter {
                 if c.kind.is_dimension()
                     && let Some(frame) = solidcraft_engine::sketch::dim_frame(sk, &c.kind)
                 {
-                    row["at"] = json!(solidcraft_engine::sketch::dim_layout(&frame, c.text, 1.0, solidcore_record::Vec2::ZERO).text);
+                    row["at"] = json!(solidcraft_engine::sketch::dim_layout(&frame, c.text, 1.0, Vec2::ZERO).text);
                 }
             }
         }

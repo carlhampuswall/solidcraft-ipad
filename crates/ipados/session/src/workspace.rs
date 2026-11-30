@@ -1,5 +1,6 @@
 //! Read-only native presentation mapping and explicit numeric transactions. CAD
 //! evaluation, expressions and undo remain the upstream engine's responsibility.
+use solidcraft_engine::kernel::api::Vec2;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -368,7 +369,7 @@ impl SessionAdapter {
             for curve in c.kind.indices().1 {
                 if let Some(radius) = sketch.sketch.radius(curve) {
                     solidcraft_engine::sketch::Sketch::default()
-                        .add_circle(solidcore_record::Vec2::ZERO, radius, None, None)
+                        .add_circle(Vec2::ZERO, radius, None, None)
                         .map_err(|e| error("numeric_validation", e.to_string()))?;
                 }
             }

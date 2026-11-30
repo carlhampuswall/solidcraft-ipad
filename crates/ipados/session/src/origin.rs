@@ -1,7 +1,7 @@
 //! Native presentation and picking of existing engine reference selections.
 //! These guides own no document geometry and never create a sketch themselves.
-use solidcore_record::{Plane, Vec3};
 use solidcraft_engine::geom::prelude::*;
+use solidcraft_engine::kernel::api::{Plane, Vec3};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -369,6 +369,7 @@ impl Viewport {
                 mesh: Arc::new(mesh),
                 color,
                 face_colors: Vec::new(),
+                finish: None,
                 opacity: if color != base { 0.4 } else { 0.16 },
                 shown: 1.0,
                 closed: false,

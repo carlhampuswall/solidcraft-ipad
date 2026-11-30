@@ -20,7 +20,7 @@ use solidcraft_geom::Vec3Geom as _;
 
 use super::check::{located, whole};
 use super::config::RowRef;
-use super::types::{not_blank_pattern, present};
+use super::types::{Direction3, not_blank_pattern, present};
 use crate::cmd::LinkState;
 use crate::params;
 use crate::schema::component::{ExprMatrixParam, MatrixTolerance, MoveAngle};
@@ -144,7 +144,17 @@ fn component_and_path_required(schema: &mut Schema) {
 /// a file or one the caller holds in memory.
 fn path_or_document_required(schema: &mut Schema) {
     schema.insert("anyOf".into(), json!([{"required": ["path"]}, {"required": ["document"]}]));
-    schema.insert("not".into(), json!({"required": ["link", "reuse"], "properties": {"link": {"enum": [false]}, "reuse": {"enum": [true]}}}));
+    schema.insert(
+        "not".into(),
+        json!({
+            "required": ["link"],
+            "properties": {"link": {"enum": [false]}},
+            "anyOf": [
+                {"required": ["reuse"], "properties": {"reuse": {"enum": [true]}}},
+                {"required": ["flexible"], "properties": {"flexible": {"enum": [true]}}}
+            ]
+        }),
+    );
 }
 
 /// Select a source configuration row, or follow the saved source state with `null`.
@@ -166,7 +176,7 @@ pub struct Translation(pub Vec3);
 
 impl<'de> Deserialize<'de> for Translation {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        params::vec3(&Value::deserialize(d)?)
+        params::move3(&Value::deserialize(d)?)
             .filter(|t| t.is_finite() && t.len() < 1e9)
             .map(Translation)
             .ok_or_else(|| D::Error::custom(whole("`translate` must be [x, y, z] in mm")))
@@ -189,8 +199,15 @@ impl JsonSchema for Translation {
     }
 }
 
-/// Insert the design's solid bodies and properties as a component in one undo step.
-/// By default the component keeps a link to the file so it can be updated or placed again.
+/// Insert the design's placed bodies and properties as a new component in one undo step.
+/// By default the component keeps a link so `component.update_links` can read the file again.
+/// With `reuse`, a design already linked gets another occurrence of the same component.
+///
+/// With `structure`, a design that has components of its own comes in as a subassembly. Its
+/// components and their occurrences are kept as components inside the new one, each with its
+/// part properties, so a bill of materials counts them. They stay where that design has them
+/// and the subassembly moves as one, also by a joint made to one of its components. With
+/// `flexible`, the design's own joints are joints here too, for the occurrence made.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields, transform = path_or_document_required)]
 pub struct InsertDesignKeys {
@@ -221,8 +238,8 @@ pub struct InsertDesignKeys {
     pub translate: Option<Translation>,
     /// The axis to turn about. Default: [0, 0, 1]. Not with `matrix` or `to_matrix`.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "Point3")]
-    pub axis: Option<Point3>,
+    #[schemars(with = "Direction3")]
+    pub axis: Option<Direction3>,
     /// The turn about `axis`: radians (a number) or an angle expression such as "90 deg". Default: 0.
     /// Not with `matrix` or `to_matrix`.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -246,7 +263,8 @@ pub struct InsertDesignKeys {
     #[serde(default)]
     pub tolerance: Option<MatrixTolerance>,
     /// Keep a link to the file. Default: true. False embeds an independent snapshot.
-    #[serde(default, deserialize_with = "link_flag", skip_serializing_if = "Option::is_none")]
+    /// Reusing a link and making a flexible occurrence both need the link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub link: Option<bool>,
     /// Reuse an existing link to the same file and configuration when there is one, placing
@@ -262,18 +280,45 @@ pub struct InsertDesignKeys {
     /// The importer's declared options, as `file.import` takes them. Kept with the link.
     #[serde(default)]
     pub options: Option<serde_json::Map<String, Value>>,
+    /// Keep the design's own components as components inside the new one (a linked
+    /// subassembly). Default: false: every body goes into the one new component, whatever
+    /// components the design has. `flexible` keeps them too.
+    #[serde(default)]
+    pub structure: Option<bool>,
+    /// Flexible: the design's own joints are joints here too, on this occurrence's own copy of
+    /// its components, so they move by them. Default: false, which is rigid: they stay as the
+    /// design was saved and it moves as one. Each occurrence is one or the other on its own
+    /// (also with `reuse`). It keeps the design's components as `structure` does, and can't go
+    /// with `structure: false`.
+    #[serde(default)]
+    pub flexible: Option<bool>,
 }
 
 /// `component.insert_design` parameters: [`InsertDesignKeys`].
 #[derive(Debug)]
 pub struct InsertDesignParams(pub InsertDesignKeys);
 
+impl InsertDesignParams {
+    /// Flexible placements keep their joints and pose in the link record.
+    pub(crate) fn keeps_link(params: &Value) -> Result<bool, &'static str> {
+        match params.get("link") {
+            None | Some(Value::Bool(true)) => Ok(true),
+            Some(Value::Bool(false)) if params.get("reuse").and_then(Value::as_bool) == Some(true) => {
+                Err("an embedded snapshot cannot reuse a linked component")
+            }
+            Some(Value::Bool(false)) if params.get("flexible").and_then(Value::as_bool) == Some(true) => {
+                Err("a flexible occurrence needs a link to its design")
+            }
+            Some(Value::Bool(false)) => Ok(false),
+            Some(_) => Err("`link` must be a boolean"),
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for InsertDesignParams {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let value = Value::deserialize(d)?;
-        if value.get("link").and_then(Value::as_bool) == Some(false) && value.get("reuse").and_then(Value::as_bool) == Some(true) {
-            return Err(D::Error::custom(whole("an embedded snapshot cannot reuse a linked component")));
-        }
+        Self::keeps_link(&value).map_err(|e| D::Error::custom(whole(e)))?;
         if value.get("matrix").is_some() && value.get("to_matrix").is_some() {
             return Err(D::Error::custom(whole("give either to_matrix or matrix, not both")));
         }
@@ -302,10 +347,6 @@ impl JsonSchema for InsertDesignParams {
     }
 }
 
-fn link_flag<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
-    bool::deserialize(d).map(Some).map_err(|_| D::Error::custom(whole("`link` must be a boolean")))
-}
-
 /// What `component.insert_design` returns.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct InsertDesignResult {
@@ -326,6 +367,13 @@ pub enum DesignInserted {
         occurrence: u64,
         /// The linked component, by id.
         component: u64,
+        /// The design's joints made here for the new occurrence, when it was asked for flexible
+        /// and the design has any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joints: Option<usize>,
+        /// What of the call the link did not take, and what did not come across.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
     },
     /// A new component, linked to the file.
     New {
@@ -346,6 +394,13 @@ pub enum DesignInserted {
         created_bodies: Vec<String>,
         /// What the design file gave that did not come in (such as mesh bodies).
         warnings: Vec<String>,
+        /// The components made inside the new one for the design's own components, when it
+        /// has any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subcomponents: Option<usize>,
+        /// The design's joints made here, when the link is flexible and the design has any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joints: Option<usize>,
     },
 }
 
@@ -500,6 +555,14 @@ pub struct RelinkParams {
     /// placements: that placement then shows a component made from the new source.
     #[serde(default, deserialize_with = "names_mode", skip_serializing_if = "Option::is_none")]
     pub names: Option<RelinkNames>,
+    /// Whether the link keeps the design's own components as components inside the linked one
+    /// (see `component.insert_design`). Default: as the link is.
+    #[serde(default)]
+    pub structure: Option<bool>,
+    /// Whether its occurrences are flexible (see `component.insert_design`). Default: each as
+    /// it is.
+    #[serde(default)]
+    pub flexible: Option<bool>,
 }
 
 /// Which names `component.relink` leaves on the linked bodies: `keep` (the names they have) or
@@ -519,6 +582,54 @@ fn names_mode<'de, D: Deserializer<'de>>(d: D) -> Result<Option<RelinkNames>, D:
         Value::String(s) if s == "sync" => Ok(Some(RelinkNames::Sync)),
         _ => Err(D::Error::custom(whole("`names` must be \"keep\" or \"sync\""))),
     }
+}
+
+/// Change how a link keeps its linked design, reading that design again: as one component
+/// (`structure: false`), or as a subassembly (its components kept) whose occurrences are each
+/// rigid (moving as one, as the design was saved) or flexible (the design's joints are joints
+/// here too, on that occurrence's own copy of its components). Making an occurrence rigid needs
+/// no reading of the linked design; anything else reads it again. One undo step.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields, transform = component_required)]
+pub struct LinkModeParams {
+    // Optional in the type and required in the schema (`component_required`).
+    /// The linked component, by id or name.
+    #[serde(default, deserialize_with = "component", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "ComponentRef")]
+    pub component: Option<ComponentRef>,
+    /// One of its occurrences, by id or name: `flexible` is then for that occurrence only.
+    /// Default: every occurrence.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "super::component::OccurrenceRef")]
+    pub occurrence: Option<super::component::OccurrenceRef>,
+    /// Keep the linked design's own components as components inside the linked one. Default:
+    /// as the link is.
+    #[serde(default)]
+    pub structure: Option<bool>,
+    /// Flexible (true) or rigid (false). Default: each occurrence as it is. Flexible needs
+    /// `structure`.
+    #[serde(default)]
+    pub flexible: Option<bool>,
+}
+
+/// What `component.link_mode` returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LinkModeResult {
+    /// The linked component, by id.
+    pub component: u64,
+    /// Whether the link now keeps the design's components.
+    pub structure: bool,
+    /// Its occurrences that are flexible now, by id. The others are rigid.
+    pub flexible: Vec<u64>,
+    /// The components it keeps inside the linked one.
+    pub subcomponents: usize,
+    /// The linked design's joints that each flexible occurrence has: 0 when none is flexible.
+    pub joints: usize,
+    /// What did not come across, and joints that no longer solve.
+    pub warnings: Vec<String>,
+    /// In the warn parameter-check mode: what the call's parameters got wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_warnings: Vec<String>,
 }
 
 /// What `component.relink` returns.
@@ -596,7 +707,9 @@ pub struct MovedOccurrence {
     pub rotation_deg: f64,
 }
 
-/// Forget a component's link to its design file and keep its bodies as they are. One undo step.
+/// Break a component's link to its design file: the design's history comes in and becomes the
+/// component's own (a STEP or importer link, or a design that can't be read, keeps its bodies as
+/// they are, without history, and says why). One undo step.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields, transform = component_required)]
 pub struct BreakLinkParams {
@@ -614,9 +727,36 @@ pub struct BreakLinkResult {
     pub component: u64,
     /// The file it was linked to, as the link stored it.
     pub path: String,
+    /// Whether the linked design's history came in. False: the component keeps the bodies it had,
+    /// without history, and `warnings` or `notices` say why.
+    pub history: bool,
+    /// The features that came in, by name, in timeline order.
+    pub features: Vec<String>,
+    /// How many subcomponents of the linked design came in with them.
+    pub components: usize,
+    /// The user parameters that came in, by the name they have here.
+    pub parameters: Vec<String>,
+    /// Those of them renamed because this design already had their name.
+    pub renamed_parameters: Vec<RenamedParameter>,
+    /// The links inside the linked design that were broken the same way, by file.
+    pub nested_links: Vec<String>,
+    /// What stayed behind or came in as it was: joints to the linked design's own bodies, STEP
+    /// links that have no history.
+    pub notices: Vec<String>,
+    /// What went wrong: a linked file that could not be read, so its history did not come in.
+    pub warnings: Vec<String>,
     /// In the warn parameter-check mode: what the call's parameters got wrong.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_warnings: Vec<String>,
+}
+
+/// A user parameter Break Link brought in under another name.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RenamedParameter {
+    /// Its name in the linked design.
+    pub from: String,
+    /// Its name here.
+    pub to: String,
 }
 
 /// `component.links` takes no parameters.
@@ -686,6 +826,11 @@ pub enum LinkInfo {
         /// True also for a link that has no bodies yet: the design was saved without them and
         /// has not read the file since it opened.
         changed: Option<bool>,
+        /// Whether the link keeps the design's own components as components inside this one.
+        structure: bool,
+        /// Its occurrences that are flexible, by id: each moves by the design's joints, which
+        /// are joints here too, on its own copy of the design's components. The others are rigid.
+        flexible: Vec<u64>,
         /// Why the file can't be reached: `missing`, `unreadable` or `not_allowed`. Left out
         /// when it can be read.
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -288,7 +288,7 @@ impl NativeRenderer {
             ao_samples: solidcraft_viewport_gpu::view::AO_SAMPLES,
             edge_px: solidcraft_viewport_gpu::view::EDGE_PX,
             occlusion: false,
-            sky: [0.0; 4],
+            sky: solidcraft_viewport_gpu::capture::sky_uniform(camera.up),
             ssaa: 1.0,
             hover_tint: snapshot.hover_tint,
             selection_tint: snapshot.selection_tint,
@@ -412,6 +412,7 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
         let eligible = snapshot.model.preview_scene.is_none()
             && !snapshot.model.occurrences.is_empty()
             && !mesh.glass()
+            && mesh.finish.is_none()
             && mesh.face_colors.is_empty()
             && mesh.values.is_none()
             && rows.as_ref().is_some_and(|rows| rows.iter().flatten().all(|v| v.is_finite()));
@@ -434,6 +435,7 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
             mesh: mesh.mesh.clone(),
             color: mesh.color,
             face_colors: mesh.face_colors.clone(),
+            finish: mesh.finish,
             opacity: mesh.opacity,
             shown: mesh.shown,
             closed: mesh.closed,

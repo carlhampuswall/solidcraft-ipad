@@ -2,8 +2,8 @@
 //! proposals reach the engine worker; drawing samples never mutate a document.
 use serde::Serialize;
 use serde_json::{Value, json};
-use solidcore_record::{Vec2, Vec3};
 use solidcraft_engine::geom::prelude::*;
+use solidcraft_engine::kernel::api::{Vec2, Vec3};
 use solidcraft_engine::{
     Sel,
     sketch::{ConstraintKind, CurveKind, Shape, Sketch},

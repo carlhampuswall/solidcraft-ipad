@@ -1,6 +1,7 @@
 //! Native forms over the shared command registry. Only provisional presentation
 //! state lives here; documents, topology, evaluation and history remain upstream.
 use solidcraft_engine::geom::prelude::*;
+use solidcraft_engine::kernel::api::{Plane, Vec3};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -212,24 +213,24 @@ impl ModelEdit {
 
 #[derive(Clone, PartialEq, Serialize)]
 pub struct ModelHandle {
-    pub origin: solidcore_record::Vec3,
+    pub origin: Vec3,
     /// Body Move has three independent world-axis offsets around the same centre.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) translation: Option<solidcore_record::Vec3>,
+    pub(crate) translation: Option<Vec3>,
     /// Evaluated on the engine lane, including when a translation grip is active.
     #[serde(skip)]
     pub(crate) move_angle_degrees: Option<f64>,
-    pub normal: solidcore_record::Vec3,
+    pub normal: Vec3,
     pub distance: f64,
     pub factor: f64,
     pub parameter: String,
     pub units: String,
     pub angular: bool,
-    pub arm: solidcore_record::Vec3,
+    pub arm: Vec3,
     pub size: f64,
 }
 impl ModelHandle {
-    pub(crate) fn point(&self) -> solidcore_record::Vec3 {
+    pub(crate) fn point(&self) -> Vec3 {
         if let Some(translation) = self.translation {
             self.origin + translation
         } else if self.angular {
@@ -241,18 +242,18 @@ impl ModelHandle {
     }
     /// A nearly end-on axis has too little screen travel to resolve depth reliably.
     /// Use the same upward screen direction for the arrow and the drag in that view.
-    pub(crate) fn drag_axis(&self, camera: &solidcraft_viewport::Camera) -> solidcore_record::Vec3 {
+    pub(crate) fn drag_axis(&self, camera: &solidcraft_viewport::Camera) -> Vec3 {
         if self.normal.cross(self.eye_direction(camera)).len() < 0.1 { camera.basis().1 } else { self.normal }
     }
-    pub(crate) fn interaction_plane(&self, camera: &solidcraft_viewport::Camera) -> Option<solidcore_record::Plane> {
+    pub(crate) fn interaction_plane(&self, camera: &solidcraft_viewport::Camera) -> Option<Plane> {
         Some(if self.angular {
-            solidcore_record::Plane { origin: self.origin, x: self.arm, y: self.normal.cross(self.arm) }
+            Plane { origin: self.origin, x: self.arm, y: self.normal.cross(self.arm) }
         } else {
             let axis = self.drag_axis(camera);
-            solidcore_record::Plane { origin: self.origin, x: axis, y: self.eye_direction(camera).cross(axis).normalized()? }
+            Plane { origin: self.origin, x: axis, y: self.eye_direction(camera).cross(axis).normalized()? }
         })
     }
-    pub(crate) fn proposal(&self, anchor: solidcore_record::Vec3, point: solidcore_record::Vec3, value: f64, axis: solidcore_record::Vec3) -> f64 {
+    pub(crate) fn proposal(&self, anchor: Vec3, point: Vec3, value: f64, axis: Vec3) -> f64 {
         if self.angular {
             let a = anchor - self.origin;
             let b = point - self.origin;
@@ -430,8 +431,7 @@ fn length_expression(fields: &mut Vec<Value>, key: &str, label: &str) {
     fields.push(descriptor);
 }
 
-fn move_rotation_axis(choice: Option<&Value>) -> Option<solidcore_record::Vec3> {
-    use solidcore_record::Vec3;
+fn move_rotation_axis(choice: Option<&Value>) -> Option<Vec3> {
     match choice {
         None => Some(Vec3::Z),
         Some(value) => match value.as_str()? {
@@ -477,7 +477,7 @@ fn boolean_choices() -> Vec<Value> {
 
 /// A display handle's halfway point follows length, independent of how many
 /// samples the renderer put on each segment. This never selects CAD topology.
-fn display_polyline_midpoint(points: &[solidcore_record::Vec3]) -> Option<solidcore_record::Vec3> {
+fn display_polyline_midpoint(points: &[Vec3]) -> Option<Vec3> {
     let total: f64 = points.windows(2).map(|pair| pair[0].dist(pair[1])).sum();
     if !total.is_finite() {
         return None;
@@ -1091,12 +1091,12 @@ impl SessionAdapter {
         let source = edit.params.get("profile").unwrap_or(&edit.params);
         let face_point = source["faces"].as_array().and_then(|points| points.first()).or_else(|| source.get("face"));
         let (origin, normal, arm) = if let Some(point) = face_point {
-            let point = serde_json::from_value::<solidcore_record::Vec3>(point.clone()).ok()?;
+            let point = serde_json::from_value::<Vec3>(point.clone()).ok()?;
             let body = world.body(source["face_body"].as_str()?)?;
             let index = solidcraft_engine::doc::appearance::face_index_at(body, point)?;
             let spot = solidcraft_engine::doc::naming::face_spot(body, index)?;
             let solidcraft_engine::kernel::FaceSurface::Plane { normal, .. } = spot.surface? else { return None };
-            (point, normal.vec(), solidcore_record::Vec3::X)
+            (point, normal.vec(), Vec3::X)
         } else {
             let sid = edit.params["profile"]["sketch"].as_u64().or_else(|| edit.params["sketch"].as_u64())?;
             let ss = world.sketch(sid)?;
@@ -1129,8 +1129,6 @@ impl SessionAdapter {
     }
 
     fn body_move_handle(&self, edit: &ModelEdit) -> Option<ModelHandle> {
-        use solidcore_record::Vec3;
-
         let length = |key: &str| {
             let value = edit.params.get(key)?;
             value.as_f64().or_else(|| self.session.doc.eval(value.as_str()?, solidcraft_engine::doc::expr::Kind::Length).ok())
@@ -1174,7 +1172,6 @@ impl SessionAdapter {
     /// Display geometry only: dimensions and evaluation remain engine commands.
     /// Anchor to the source, since a blend replaces the selected edge in preview.
     fn edge_treatment_handle(&self, edit: &ModelEdit) -> Option<ModelHandle> {
-        use solidcore_record::Vec3;
         let native = edit.feature.and_then(|id| self.session.doc.feature(id));
         let shell = edit.operation == "solid.shell" || native.is_some_and(|f| matches!(f.kind, FeatureKind::Shell { .. }));
         let fillet = edit.operation == "solid.fillet" || native.is_some_and(|f| matches!(f.kind, FeatureKind::Fillet { .. }));
@@ -1269,7 +1266,7 @@ impl SessionAdapter {
         if points.len() != 1 {
             return None;
         }
-        let point = serde_json::from_value::<solidcore_record::Vec3>(points.first()?.clone()).ok()?;
+        let point = serde_json::from_value::<Vec3>(points.first()?.clone()).ok()?;
         let mut bodies = source.bodies.iter().filter(|body| {
             edit.params["body"].as_str().is_none_or(|name| body.name == name)
                 && solidcraft_engine::doc::appearance::face_index_at(body, point).is_some()
@@ -1292,7 +1289,7 @@ impl SessionAdapter {
             parameter: "distance".into(),
             units: "mm".into(),
             angular: false,
-            arm: solidcore_record::Vec3::X,
+            arm: Vec3::X,
             size: 20.,
         })
     }
@@ -2000,7 +1997,7 @@ impl SessionAdapter {
         let replacement_source = self.replaces_extrusion_profile(edit, &p).then(|| p["profile"].clone());
         let thread = edit.operation == "solid.thread" || target_feature.is_some_and(|feature| matches!(feature.kind, FeatureKind::Thread { .. }));
         if thread {
-            let point = serde_json::from_value::<solidcore_record::Vec3>(p["face"].clone()).ok().filter(|point| point.is_finite());
+            let point = serde_json::from_value::<Vec3>(p["face"].clone()).ok().filter(|point| point.is_finite());
             if point.is_none() {
                 return Err(error("selection", "ui.ipados.thread.choose_face"));
             }
@@ -2055,7 +2052,7 @@ impl SessionAdapter {
             let points = faces
                 .iter()
                 .map(|point| {
-                    serde_json::from_value::<solidcore_record::Vec3>(point.clone())
+                    serde_json::from_value::<Vec3>(point.clone())
                         .ok()
                         .filter(|point| point.is_finite())
                         .ok_or_else(|| error("selection", "ui.ipados.handles.choose_faces"))
@@ -2344,6 +2341,7 @@ impl SessionAdapter {
             opacity,
             shown: source.shown,
             face_colors: Vec::new(),
+            finish: None,
             closed: source.closed,
             hatch: source.hatch,
             values: source.values.clone(),
@@ -2372,6 +2370,7 @@ impl SessionAdapter {
                     opacity: source.opacity,
                     shown: source.shown,
                     face_colors: source.face_colors.clone(),
+                    finish: source.finish,
                     closed: source.closed,
                     hatch: source.hatch,
                     values: source.values.clone(),
@@ -2419,6 +2418,7 @@ impl SessionAdapter {
                     mesh: shape,
                     color,
                     face_colors: Vec::new(),
+                    finish: None,
                     opacity: if *operation == Operation::Cut { 0.38 } else { 1.0 },
                     shown: 1.0,
                 });

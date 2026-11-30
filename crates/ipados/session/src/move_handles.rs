@@ -1,6 +1,6 @@
 //! Screen-sized translation and rotation grips at the moving body's world-space center.
 use serde_json::{Value, json};
-use solidcore_record::{Plane, Vec3};
+use solidcraft_engine::kernel::api::{Plane, Vec3};
 use solidcraft_engine::{geom::prelude::*, view::Palette};
 use solidcraft_viewport::{Camera, Mat4, Rgb, Scene, SceneLine};
 

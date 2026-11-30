@@ -1,8 +1,8 @@
 //! A small native tool contract over upstream scratch evaluation and command history.
 //! Sketch, modelling and assembly handles share this preview contract; no document
 //! mutation or independent history lives in the input/viewport worker.
-use solidcore_record::{Plane, Vec3};
 use solidcraft_engine::geom::prelude::*;
+use solidcraft_engine::kernel::api::{Plane, Vec3};
 use std::sync::Arc;
 
 use serde::Serialize;

@@ -1,8 +1,8 @@
 //! Platform-sized coordinates and topology-aware picking on shared engine tessellation.
 //! The egui picker cannot be linked by the native host. Reuse its underlying MeshIndex,
 //! Camera and B-rep face/edge mappings, with only screen tolerance/occlusion policy here.
-use solidcore_record::{Plane, Region2, Vec3};
 use solidcraft_engine::geom::prelude::*;
+use solidcraft_engine::kernel::api::{Plane, Region2, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 

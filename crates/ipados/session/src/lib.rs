@@ -32,8 +32,8 @@ pub use modelling::{ModelEdit, PreparedModel};
 pub use picking::{PickFilter, PickScene, ViewportMetrics};
 pub use sketch_projection::SketchProjection;
 pub use sketching::SketchSnapshot;
-pub use solidcore_record::Vec3 as WorldPoint;
 use solidcraft_engine::geom::prelude::*;
+pub use solidcraft_engine::kernel::api::Vec3 as WorldPoint;
 pub use viewport::{RenderSnapshot, Viewport};
 pub use workspace::{NumericEdit, PreparedNumeric};
 
@@ -108,8 +108,8 @@ pub struct SceneSnapshot {
     pub(crate) feature_feedback: std::collections::BTreeMap<u64, feature_selection::FeatureFeedback>,
     pub sketch: Option<SketchSnapshot>,
     pub(crate) projection_sources: Vec<sketch_projection::ProjectionSource>,
-    pub sketch_plane: Option<solidcore_record::Plane>,
-    pub construction_planes: Vec<(String, solidcore_record::Plane)>,
+    pub sketch_plane: Option<solidcraft_engine::kernel::api::Plane>,
+    pub construction_planes: Vec<(String, solidcraft_engine::kernel::api::Plane)>,
     pub occurrence_paths: std::collections::BTreeMap<String, Vec<u64>>,
     pub occurrences: Vec<Vec<u64>>,
     pub joint_frames: Vec<solidcraft_engine::doc::Mat>,

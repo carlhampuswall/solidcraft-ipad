@@ -24,7 +24,7 @@ def generate(repository, destination):
     design = repository / 'crates/look/icons/design'
     sys.path.insert(0, str(design / 'tools'))
     import icon_palette
-    palette = tomllib.loads((design / 'palette.toml').read_text())
+    palette = tomllib.loads(pathlib.Path(icon_palette.palette_path(design)).read_text())
     aliases = tomllib.loads((design / 'aliases.toml').read_text()).get('alias', {})
     masters = {}
     # Match the upstream resolver: model masters win the historical folder

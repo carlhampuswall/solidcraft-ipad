@@ -1,7 +1,7 @@
 //! Exact joint-reference checks over the shared native naming/resolution APIs.
 //! No stored snap is repaired or replaced while a proposal is being validated.
 
-use solidcore_record::Vec3;
+use solidcraft_engine::kernel::api::Vec3;
 use solidcraft_engine::{
     doc::{
         Document, ModelBody, ModelState, apply_point,

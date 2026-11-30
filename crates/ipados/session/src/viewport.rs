@@ -1,7 +1,7 @@
 //! Display state independent of the engine worker. All navigation uses the shared
 //! stateless `view.navigate` implementation; CAD geometry is immutable here.
-use solidcore_record::{Plane, Vec3};
 use solidcraft_engine::geom::prelude::*;
+use solidcraft_engine::kernel::api::{Plane, Vec3};
 use std::{collections::BTreeSet, sync::Arc};
 
 use serde_json::{Value, json};
@@ -1361,6 +1361,7 @@ impl Viewport {
                         mesh: profile.fill.clone(),
                         color,
                         face_colors: Vec::new(),
+                        finish: None,
                         opacity: 0.3,
                         shown: 1.,
                         closed: false,

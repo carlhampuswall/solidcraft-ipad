@@ -1,7 +1,7 @@
 //! Source-aware interaction ownership. UIKit sends values, never retained touches.
 //! All camera changes delegate to the existing engine navigation implementation.
-use solidcore_record::{Plane, Vec3};
 use solidcraft_engine::geom::prelude::*;
+use solidcraft_engine::kernel::api::{Plane, Vec3};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -748,7 +748,7 @@ impl Viewport {
             |e| e.value,
         )))
     }
-    pub(crate) fn plane_point(&self, point: [f64; 2], plane: solidcore_record::Plane) -> Option<Vec3> {
+    pub(crate) fn plane_point(&self, point: [f64; 2], plane: Plane) -> Option<Vec3> {
         let p = self.metrics.pixel(point)?;
         let [w, h] = self.metrics.pixels();
         let (o, d) = self.camera.ray(p[0], p[1], w, h);
