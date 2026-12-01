@@ -318,6 +318,7 @@ impl Viewport {
                         alpha: 1.,
                         width: if selected || hover { 3. * self.metrics.scale } else { 1.5 * self.metrics.scale },
                         on_top: true,
+                        motion_slot: 0,
                     })
                 };
                 if entity.point {

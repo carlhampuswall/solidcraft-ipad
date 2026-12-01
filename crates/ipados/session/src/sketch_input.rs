@@ -956,6 +956,7 @@ impl Viewport {
                     alpha: 1.0,
                     width,
                     on_top: true,
+                    motion_slot: 0,
                 });
             }
         };
@@ -983,6 +984,7 @@ impl Viewport {
                     alpha: 1.0,
                     width: self.metrics.scale * 2.0,
                     on_top: true,
+                    motion_slot: 0,
                 });
             }
         }
@@ -1005,6 +1007,7 @@ impl Viewport {
                         alpha: 0.8,
                         width: self.metrics.scale,
                         on_top: true,
+                        motion_slot: 0,
                     });
                 }
                 for (tip, direction) in layout.arrows {
@@ -1016,6 +1019,7 @@ impl Viewport {
                             alpha: 0.8,
                             width: self.metrics.scale,
                             on_top: true,
+                            motion_slot: 0,
                         });
                     }
                 }
@@ -1030,6 +1034,7 @@ impl Viewport {
                 alpha: 1.0,
                 width: self.metrics.scale * 2.0,
                 on_top: true,
+                motion_slot: 0,
             });
         }
         for selection in self.selection.iter().chain(self.hover.iter()) {
@@ -1050,9 +1055,10 @@ impl Viewport {
                             alpha: 1.0,
                             width,
                             on_top: true,
+                            motion_slot: 0,
                         };
                         if construction {
-                            crate::construction::dash_line(scene, &line, unit);
+                            crate::construction::dash_line(scene, &line, unit, line.color);
                         } else {
                             scene.lines.push(line);
                         }

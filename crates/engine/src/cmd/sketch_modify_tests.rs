@@ -1,5 +1,6 @@
-use serde_json::{Value, json};
+use serde_json::Value;
 use solidcore_record::Vec2;
+use solidcraft_derive::json;
 use solidcraft_geom::prelude::*;
 use solidcraft_sketch::{ConstraintKind, CurveKind, LinkSource};
 
@@ -7293,4 +7294,15 @@ fn break_refuses_drawn_3d_curves_with_a_specific_message() {
     let planar = ids(&run(&mut s, "sketch.line", json!({"points": [[0, 20], [200, 20]], "infer": false}))["curves"])[0].clone();
     let result = run(&mut s, "sketch.break", json!({"curve": planar, "points": [[150, 20]]}));
     assert_eq!(ids(&result["curves"]).len(), 2);
+}
+
+/// `translate` is how far to move, not a place, so a bad one is called a move (#23215).
+#[test]
+fn a_bad_translate_is_named_as_a_move_not_a_point() {
+    for cmd in ["sketch.move", "sketch.transform"] {
+        let mut s = new_sketch();
+        let line = ids(&run(&mut s, "sketch.line", json!({"points": [[0, 0], [20, 0]], "connect": false}))["curves"])[0].clone();
+        let e = s.execute(cmd, &json!({"entities": [line], "translate": "far"})).expect_err("a bad translate is refused").to_string();
+        assert!(e.contains("`translate` must be a move [x, y]"), "{cmd}: {e}");
+    }
 }

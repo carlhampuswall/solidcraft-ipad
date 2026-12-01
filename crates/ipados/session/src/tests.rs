@@ -721,6 +721,47 @@ fn projects_insert_native_snapshots_into_root_and_active_components_without_sour
 }
 
 #[test]
+fn projects_embed_a_snapshot_of_an_assembly_that_links_back_to_the_destination() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-embedded-assembly-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let part = dir.join("part.sc");
+    let middle = dir.join("middle.sc");
+    let assembly = dir.join("assembly.sc");
+    let mut destination = SessionAdapter::new();
+    destination.execute("solid.box", json!({"length":2,"width":3,"height":4})).unwrap();
+    destination.execute("file.save_as", json!({"path":part})).unwrap();
+    for (source, target) in [(&part, &middle), (&middle, &assembly)] {
+        let mut linked = SessionAdapter::new();
+        linked.execute("component.insert_design", json!({"path":source})).unwrap();
+        linked.execute("file.save_as", json!({"path":target})).unwrap();
+    }
+
+    let before = destination.session.doc.clone();
+    let undo = destination.session.undo.len();
+    let cycle = destination.execute("component.insert_design", json!({"path":assembly})).unwrap_err();
+    assert_eq!(cycle.code, "refused");
+    for name in ["part.sc", "middle.sc", "assembly.sc"] {
+        assert!(cycle.message.contains(name), "missing {name} in {}", cycle.message);
+    }
+    assert_eq!(*destination.session.doc, *before);
+    assert_eq!(destination.session.undo.len(), undo);
+
+    destination.execute("component.insert_design", json!({"path":assembly,"link":false,"translate":[10,0,0]})).unwrap();
+    assert_eq!(destination.session.undo.len(), undo + 1);
+    destination.execute("file.save", json!({})).unwrap();
+    drop(destination);
+    std::fs::remove_file(assembly).unwrap();
+    std::fs::remove_file(middle).unwrap();
+    let mut reopened = SessionAdapter::new();
+    reopened.execute("doc.open", json!({"path":part})).unwrap();
+    assert!(reopened.session.doc.links.is_empty());
+    let model = reopened.snapshot().unwrap();
+    assert_eq!(model.body_count, 2);
+    assert!((model.volume_mm3 - 48.0).abs() < 1e-6);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn projects_failed_native_insertions_preserve_objects_active_component_and_history() {
     let directory = std::env::temp_dir().join(format!("solidcraft-project-insertion-invalid-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
@@ -5345,6 +5386,28 @@ fn construction_dashes_preserve_colour_picking_and_screen_spacing_with_legacy_pr
 }
 
 #[test]
+fn determined_construction_dashes_follow_the_active_sketch_appearance() {
+    let (mut engine, mut view) = sketch_input_fixture(json!("XY"), "select");
+    engine.execute("sketch.line", json!({"points":[[-40,20],[40,20]],"construction":true,"ids":["guide"],"infer":false})).unwrap();
+    engine.execute("sketch.constraint.fix", json!({"entities":["guide.start","guide.end"],"fixed":true})).unwrap();
+    view.begin_update(2);
+    view.install(2, engine.snapshot().unwrap());
+    let fixed = crate::appearance::SKETCH_PALETTE.sketch_fixed;
+    for green in [true, false] {
+        view.command("view.background", &json!({"sketch":[100,210,255],"constrained_green":green})).unwrap();
+        let frame = view.snapshot().unwrap();
+        let stroke = frame.model.scene.lines.iter().find(|line| line.color == fixed && line.width == 1.).unwrap();
+        let color = frame.model_line_color(stroke.color);
+        assert_eq!(color, if green { solidcraft_viewport::Rgb(70, 225, 155) } else { solidcraft_viewport::Rgb(100, 210, 255) });
+        assert!(!frame.model_line_visible(stroke));
+        assert!(frame.highlight.lines.iter().filter(|dash| dash.color == color && dash.width == stroke.width).count() > 1);
+    }
+    view.command("view.construction_dashes", &json!({"enabled":false})).unwrap();
+    let frame = view.snapshot().unwrap();
+    assert!(frame.model.scene.lines.iter().all(|line| frame.model_line_visible(line)));
+}
+
+#[test]
 fn construction_dash_phase_crosses_tessellation_vertices_and_hostile_paths_are_bounded() {
     use solidcraft_viewport::{Scene, SceneLine};
     let mut line = SceneLine {
@@ -5353,23 +5416,25 @@ fn construction_dash_phase_crosses_tessellation_vertices_and_hostile_paths_are_b
         alpha: 1.,
         width: 1.,
         on_top: true,
+        motion_slot: 3,
     };
     let mut scene = Scene::default();
-    crate::construction::dash_line(&mut scene, &line, 1.);
+    crate::construction::dash_line(&mut scene, &line, 1., line.color);
     let length: f64 = scene.lines.iter().map(|line| (line.points[1] - line.points[0]).len()).sum();
     assert_eq!(length, 21., "three seven-unit dashes; tessellation never restarts the phase");
+    assert!(scene.lines.iter().all(|dash| dash.motion_slot == line.motion_slot));
     assert!(scene.lines.iter().all(|line| {
         let midpoint = (line.points[0].x + line.points[1].x) / 2.;
         !(7. ..11.).contains(&midpoint) && !(18. ..22.).contains(&midpoint)
     }));
     line.points = vec![Vec3::ZERO, Vec3::new(1e100, 0., 0.)];
     scene.lines.clear();
-    crate::construction::dash_line(&mut scene, &line, 1e-10);
+    crate::construction::dash_line(&mut scene, &line, 1e-10, line.color);
     assert!(scene.lines.len() <= 4096);
     assert!(scene.lines.iter().flat_map(|line| &line.points).all(|p| p.is_finite()));
     line.points[1].x = f64::NAN;
     scene.lines.clear();
-    crate::construction::dash_line(&mut scene, &line, 1.);
+    crate::construction::dash_line(&mut scene, &line, 1., line.color);
     assert!(scene.lines.is_empty());
 }
 
@@ -12856,6 +12921,7 @@ fn connected_edge_solid_groups_stay_in_the_picked_body_and_exclude_polyline_midd
         closed: true,
         hatch: solidcraft_viewport::hatch::Hatch(0),
         values: None,
+        motion_slot: 0,
     };
     let scene = Scene { meshes: vec![scene_mesh(), scene_mesh()], ..Scene::default() };
     let picks = crate::picking::PickScene::new(&scene, vec!["One".into(), "Two".into()], Aabb3::default()).unwrap();

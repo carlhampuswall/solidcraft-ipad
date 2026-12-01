@@ -335,10 +335,15 @@ impl Viewport {
                 .transpose()?
                 .unwrap_or(self.constrained_green);
             self.background = color.map(|[r, g, b]| Rgb(r, g, b));
-            self.sketch_color = sketch.map(|[r, g, b]| Rgb(r, g, b));
+            let sketch_color = sketch.map(|[r, g, b]| Rgb(r, g, b));
+            let dash_colors_changed = self.construction_dashes && (self.sketch_color != sketch_color || self.constrained_green != constrained_green);
+            self.sketch_color = sketch_color;
             self.constrained_green = constrained_green;
             let colors = grid.map(|colors| colors.map(|[r, g, b]| Rgb(r, g, b)));
-            if self.grid.colors != colors {
+            if dash_colors_changed {
+                self.highlight_key = None;
+            }
+            if self.grid.colors != colors || dash_colors_changed {
                 self.grid.colors = colors;
                 self.changed();
             }
@@ -1112,8 +1117,14 @@ impl Viewport {
             .and_then(|end| (right * (end[0] - start[0]) - up * (end[1] - start[1])).normalized())
             .unwrap_or(up);
         let side = self.camera.back().cross(axis);
-        let line =
-            |points| SceneLine { points, color: view::Palette::DEFAULT.body_selected, alpha: 1., width: 3.5 * self.metrics.scale, on_top: true };
+        let line = |points| SceneLine {
+            points,
+            color: view::Palette::DEFAULT.body_selected,
+            alpha: 1.,
+            width: 3.5 * self.metrics.scale,
+            on_top: true,
+            motion_slot: 0,
+        };
         scene.lines.push(line(vec![p - axis * size * 19., p + axis * size * 19.]));
         for sign in [-1., 1.] {
             let tip = p + axis * size * 19. * sign;
@@ -1222,7 +1233,7 @@ impl Viewport {
             let shift = handle.normal * (handle.distance * handle.factor);
             // Automatic mode has not determined the target bodies yet.
             let color = if edit.params["_auto_subtract"] == true { view::Palette::DEFAULT.edge } else { view::Palette::DEFAULT.axes[0] };
-            let line = |points| SceneLine { points, color, alpha: 1., width: 2. * self.metrics.scale, on_top: true };
+            let line = |points| SceneLine { points, color, alpha: 1., width: 2. * self.metrics.scale, on_top: true, motion_slot: 0 };
             for path in &outline.paths {
                 scene.lines.push(line(path.iter().map(|p| *p + shift).collect()));
                 if let Some(&start) = path.first() {
@@ -1236,7 +1247,8 @@ impl Viewport {
             let source = model.preview_scene.as_ref().map_or(model.scene.as_ref(), |preview| preview.scene.as_ref());
             let unit = 2.0 * self.camera.half_height() / self.metrics.height_points.max(1.0);
             for line in source.lines.iter().filter(|line| crate::construction::construction_stroke(line)) {
-                crate::construction::dash_line(&mut scene, line, unit);
+                let color = crate::appearance::sketch_line_color(line.color, self.sketch_color, self.constrained_green);
+                crate::construction::dash_line(&mut scene, line, unit, color);
             }
         }
         self.sketch_feedback(&mut scene);
@@ -1258,6 +1270,7 @@ impl Viewport {
                         alpha: 1.,
                         width: 2. * self.metrics.scale,
                         on_top: true,
+                        motion_slot: 0,
                     });
                 }
             }
@@ -1280,6 +1293,7 @@ impl Viewport {
                     alpha: 1.0,
                     width: 3.0 * self.metrics.scale,
                     on_top: true,
+                    motion_slot: 0,
                 });
             }
             if let Some(h) = self.modelling.as_ref().and_then(|e| e.handle.as_ref()) {
@@ -1296,6 +1310,7 @@ impl Viewport {
                         alpha: 1.,
                         width: 2. * self.metrics.scale,
                         on_top: true,
+                        motion_slot: 0,
                     });
                 }
                 scene.lines.push(SceneLine {
@@ -1304,6 +1319,7 @@ impl Viewport {
                     alpha: 1.,
                     width: 2. * self.metrics.scale,
                     on_top: true,
+                    motion_slot: 0,
                 });
             }
         }
@@ -1315,7 +1331,14 @@ impl Viewport {
             if let Sel::Feature { id } = sel {
                 if let Some(feedback) = model.feature_feedback.get(id) {
                     for points in &feedback.lines {
-                        scene.lines.push(SceneLine { points: points.clone(), color, alpha: 1., width: 3. * self.metrics.scale, on_top: false });
+                        scene.lines.push(SceneLine {
+                            points: points.clone(),
+                            color,
+                            alpha: 1.,
+                            width: 3. * self.metrics.scale,
+                            on_top: false,
+                            motion_slot: 0,
+                        });
                     }
                     for name in &feedback.bodies {
                         if let Some(body) = model.picks.bodies.iter().find(|body| &body.name == name) {
@@ -1326,6 +1349,7 @@ impl Viewport {
                                     alpha: 1.,
                                     width: 3. * self.metrics.scale,
                                     on_top: false,
+                                    motion_slot: 0,
                                 });
                             }
                         }
@@ -1349,7 +1373,7 @@ impl Viewport {
                             }
                         };
                         for points in lines {
-                            scene.lines.push(SceneLine { points, color, alpha: 1., width: 3. * self.metrics.scale, on_top: false });
+                            scene.lines.push(SceneLine { points, color, alpha: 1., width: 3. * self.metrics.scale, on_top: false, motion_slot: 0 });
                         }
                     }
                 }
@@ -1367,9 +1391,17 @@ impl Viewport {
                         closed: false,
                         hatch: solidcraft_viewport::hatch::Hatch(0),
                         values: None,
+                        motion_slot: 0,
                     });
                     for boundary in &profile.boundaries {
-                        scene.lines.push(SceneLine { points: boundary.clone(), color, alpha: 1., width: 3. * self.metrics.scale, on_top: false });
+                        scene.lines.push(SceneLine {
+                            points: boundary.clone(),
+                            color,
+                            alpha: 1.,
+                            width: 3. * self.metrics.scale,
+                            on_top: false,
+                            motion_slot: 0,
+                        });
                     }
                 }
                 continue;
@@ -1381,7 +1413,7 @@ impl Viewport {
             };
             let Some(body) = model.picks.bodies.iter().find(|b| b.name == name) else { continue };
             let mesh = &body.mesh;
-            let line = |points| SceneLine { points, color, alpha: 1.0, width: 3.0 * self.metrics.scale, on_top: false };
+            let line = |points| SceneLine { points, color, alpha: 1.0, width: 3.0 * self.metrics.scale, on_top: false, motion_slot: 0 };
             match sel {
                 Sel::Body { .. } => {
                     for (ei, points) in mesh.edges.iter().enumerate().filter(|(i, _)| mesh.shaded_edge_visible(*i)) {
@@ -1555,6 +1587,7 @@ fn guides(camera: &Camera, metrics: ViewportMetrics, sketch_plane: Option<Plane>
                         alpha,
                         width: metrics.scale,
                         on_top: false,
+                        motion_slot: 0,
                     });
                 }
             }
@@ -1576,6 +1609,7 @@ fn guides(camera: &Camera, metrics: ViewportMetrics, sketch_plane: Option<Plane>
                         alpha: alpha * grid.axis_opacity(axis_colors[index]),
                         width: 1.5 * metrics.scale,
                         on_top: false,
+                        motion_slot: 0,
                     });
                 }
             }
@@ -1588,6 +1622,7 @@ fn guides(camera: &Camera, metrics: ViewportMetrics, sketch_plane: Option<Plane>
                     alpha: grid.axis_opacity(color),
                     width: 1.5 * metrics.scale,
                     on_top: false,
+                    motion_slot: 0,
                 });
             }
         }
@@ -1604,6 +1639,7 @@ fn guides(camera: &Camera, metrics: ViewportMetrics, sketch_plane: Option<Plane>
                 alpha: 1.0,
                 width: 2.5 * metrics.scale,
                 on_top: true,
+                motion_slot: 0,
             });
         }
     }

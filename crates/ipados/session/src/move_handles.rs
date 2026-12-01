@@ -531,7 +531,7 @@ impl MoveHandles {
         let stroke = |scene: &mut Scene, paths: &[Vec<Vec3>], color: Rgb, width: f64, alpha: f32| {
             for (color, width) in [(Palette::DEFAULT.edge, width + 1.5), (color, width)] {
                 for points in paths {
-                    scene.lines.push(SceneLine { points: points.clone(), color, alpha, width: width * scale, on_top: true });
+                    scene.lines.push(SceneLine { points: points.clone(), color, alpha, width: width * scale, on_top: true, motion_slot: 0 });
                 }
             }
         };

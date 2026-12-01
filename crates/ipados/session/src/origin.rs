@@ -375,6 +375,7 @@ impl Viewport {
                 closed: false,
                 hatch: solidcraft_viewport::hatch::Hatch(0),
                 values: None,
+                motion_slot: 0,
             });
             scene.lines.push(SceneLine {
                 points: points.into_iter().chain(points.first().copied()).collect(),
@@ -382,6 +383,7 @@ impl Viewport {
                 alpha: 0.85,
                 width: 1.5 * self.metrics.scale,
                 on_top: false,
+                motion_slot: 0,
             });
         }
         for (index, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
@@ -400,6 +402,7 @@ impl Viewport {
                 alpha: self.axis_opacity(color),
                 width: 2.5 * self.metrics.scale,
                 on_top: false,
+                motion_slot: 0,
             });
         }
         if self.origin.visible.first() == Some(&true) {

@@ -2345,6 +2345,7 @@ impl SessionAdapter {
             closed: source.closed,
             hatch: source.hatch,
             values: source.values.clone(),
+            motion_slot: source.motion_slot,
         };
         let mut display = Scene { background: model.scene.background, ..Scene::default() };
         display.lines = model
@@ -2357,6 +2358,7 @@ impl SessionAdapter {
                 alpha: line.alpha,
                 width: line.width,
                 on_top: line.on_top,
+                motion_slot: line.motion_slot,
             })
             .collect();
         let mut names = Vec::new();
@@ -2374,6 +2376,7 @@ impl SessionAdapter {
                     closed: source.closed,
                     hatch: source.hatch,
                     values: source.values.clone(),
+                    motion_slot: source.motion_slot,
                 });
             } else {
                 display.meshes.push(mesh(source, palette.body, 0.16));
@@ -2415,6 +2418,7 @@ impl SessionAdapter {
                     closed: !body.is_surface(),
                     hatch: solidcraft_viewport::hatch::Hatch(0),
                     values: None,
+                    motion_slot: 0,
                     mesh: shape,
                     color,
                     face_colors: Vec::new(),

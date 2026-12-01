@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use solidcraft_ipados_session::{NativeMeshInstance, RenderSnapshot};
 use solidcraft_viewport_gpu::view::{
-    BlockBytes, BlockTris, BodySpan, DrawStats, Frame, GpuScene, GpuTarget, InstanceLook, InstancedMesh, Renderer, SceneBlock, SceneSlot, SharedTris,
-    TRI_SIZE, UNMOVED_SLOT,
+    BlockBytes, BlockTris, BodySpan, DrawStats, Frame, GpuScene, GpuTarget, InstanceLook, InstancedMesh, MAX_MOTIONS, Renderer, SceneBlock,
+    SceneSlot, SharedTris, TRI_SIZE, UNMOVED_SLOT,
 };
 
 /// Surface calls are serialized on the host's display worker/render lock. UIKit creates
@@ -386,6 +386,7 @@ pub fn guide_geometry(scene: &solidcraft_viewport::Scene) -> GpuScene {
     // in the overlay lane and retain depth testing against solid geometry.
     geometry.guide_lines.append(&mut geometry.lines);
     geometry.trans.append(&mut geometry.tris);
+    geometry.trans.append(&mut geometry.open_tris);
     geometry.trans.append(&mut geometry.glass);
     geometry
 }
@@ -411,6 +412,7 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
             instance.map(|instance| std::array::from_fn::<_, 3, _>(|row| std::array::from_fn::<_, 4, _>(|col| instance.transform[col][row] as f32)));
         let eligible = snapshot.model.preview_scene.is_none()
             && !snapshot.model.occurrences.is_empty()
+            && mesh.motion_slot == UNMOVED_SLOT
             && !mesh.glass()
             && mesh.finish.is_none()
             && mesh.face_colors.is_empty()
@@ -441,6 +443,7 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
             closed: mesh.closed,
             hatch: mesh.hatch,
             values: mesh.values.clone(),
+            motion_slot: mesh.motion_slot,
         });
         fallback_names.push(body.clone());
     }
@@ -452,6 +455,7 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
         alpha: line.alpha,
         width: line.width,
         on_top: line.on_top,
+        motion_slot: line.motion_slot,
     };
     fallback.lines = source.lines.iter().filter(|line| snapshot.model_line_visible(line)).map(line).collect();
     fallback.grid = source.grid.iter().map(line).collect();
@@ -482,28 +486,37 @@ pub(crate) fn model_geometry_cached(snapshot: &RenderSnapshot, key: u64, cache: 
 }
 
 fn fallback_blocks(scene: &mut GpuScene, source: &solidcraft_viewport::Scene, names: &[String], key: u64) -> Result<ModelBodies, String> {
-    let opaque = u32::try_from(scene.tris.len() / TRI_SIZE).map_err(|_| "model exceeds GPU vertex range")?;
-    let glass = u32::try_from(scene.glass.len() / TRI_SIZE).map_err(|_| "model exceeds GPU vertex range")?;
-    let total = opaque.checked_add(glass).ok_or("model exceeds GPU vertex range")?;
+    let vertex_count = |bytes: &[u8]| u32::try_from(bytes.len() / TRI_SIZE).map_err(|_| "model exceeds GPU vertex range");
+    let closed = vertex_count(&scene.tris)?;
+    let opaque = closed.checked_add(vertex_count(&scene.open_tris)?).ok_or("model exceeds GPU vertex range")?;
+    let total = opaque.checked_add(vertex_count(&scene.glass)?).ok_or("model exceeds GPU vertex range")?;
     let mut bytes = std::mem::take(&mut scene.tris);
+    bytes.append(&mut scene.open_tris);
     bytes.append(&mut scene.glass);
-    let (mut solid_at, mut glass_at) = (0u32, opaque);
+    let (mut closed_at, mut open_at, mut glass_at) = (0u32, closed, opaque);
     let mut spans = Vec::new();
     let mut bodies = Vec::new();
     for (mesh, body) in source.meshes.iter().zip(names) {
         let triangles = mesh.mesh.triangles.iter().filter(|t| mesh.mesh.tri(t).is_some()).count();
         let vertices = u32::try_from(triangles).ok().and_then(|n| n.checked_mul(3)).ok_or("body exceeds GPU vertex range")?;
-        let at = if mesh.glass() { &mut glass_at } else { &mut solid_at };
+        let at = if mesh.glass() {
+            &mut glass_at
+        } else if mesh.closed {
+            &mut closed_at
+        } else {
+            &mut open_at
+        };
         let end = at.checked_add(vertices).ok_or("body exceeds GPU vertex range")?;
         let range = *at..end;
         let bounds = mesh.mesh.bounds();
         if !range.is_empty() {
-            spans.push(BodySpan { vertices: range.clone(), bounds: [bounds.min.to_f32(), bounds.max.to_f32()], motion: UNMOVED_SLOT });
+            let motion = if mesh.motion_slot < MAX_MOTIONS { mesh.motion_slot } else { UNMOVED_SLOT };
+            spans.push(BodySpan { vertices: range.clone(), bounds: [bounds.min.to_f32(), bounds.max.to_f32()], motion });
         }
         bodies.push((body.clone(), BodyGeometry::Block(BlockTris { block: key, tris: vec![range.clone()], vertices: range })));
         *at = end;
     }
-    if solid_at != opaque || glass_at != total {
+    if closed_at != closed || open_at != opaque || glass_at != total {
         return Err("body ranges do not match the shared renderer's vertices".into());
     }
     spans.sort_by_key(|span| span.vertices.start);
@@ -514,7 +527,8 @@ fn fallback_blocks(scene: &mut GpuScene, source: &solidcraft_viewport::Scene, na
                 vertices: Arc::new(bytes),
                 bodies: Arc::new(spans),
                 opaque: Arc::new((opaque > 0).then_some(0..opaque).into_iter().collect()),
-                glass: Arc::new((glass > 0).then_some(opaque..total).into_iter().collect()),
+                closed: Arc::new((closed > 0).then_some(0..closed).into_iter().collect()),
+                glass: Arc::new((total > opaque).then_some(opaque..total).into_iter().collect()),
                 ..Default::default()
             }),
         });
@@ -526,6 +540,7 @@ pub(crate) fn highlight_geometry(snapshot: &RenderSnapshot, bodies: &ModelBodies
     let mut highlight = solidcraft_viewport_gpu::capture::scene_geometry(&snapshot.highlight);
     // The shared highlight pass alpha-blends its triangle lane; it does not draw
     // separate glass/trans lanes. Keep translucent profile feedback in that pass.
+    highlight.tris.append(&mut highlight.open_tris);
     highlight.tris.append(&mut highlight.glass);
     highlight.tris.append(&mut highlight.trans);
     for (selected, names, tint) in

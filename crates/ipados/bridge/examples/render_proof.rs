@@ -28,7 +28,14 @@ fn appearance_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>>
         view.command("view.background", &json!({"color":color,"grid":grid}))?;
         view.command("view.grid", &json!({"visible":visible}))?;
         let snapshot = view.snapshot().ok_or("missing appearance scene")?;
-        let line = |l: &SceneLine| SceneLine { points: l.points.clone(), color: l.color, alpha: l.alpha, width: l.width, on_top: l.on_top };
+        let line = |l: &SceneLine| SceneLine {
+            points: l.points.clone(),
+            color: l.color,
+            alpha: l.alpha,
+            width: l.width,
+            on_top: l.on_top,
+            motion_slot: l.motion_slot,
+        };
         let scene = Scene {
             // NativeRenderer clears uniformly to the scene's top colour.
             background: snapshot.background.map(|(top, _)| (top, top)),
@@ -48,6 +55,7 @@ fn appearance_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>>
                     closed: m.closed,
                     hatch: m.hatch,
                     values: m.values.clone(),
+                    motion_slot: m.motion_slot,
                 })
                 .collect(),
             lines: snapshot.model.scene.lines.iter().chain(&snapshot.guides.lines).map(line).collect(),
@@ -217,7 +225,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let snapshot = view.snapshot().ok_or("no scene")?;
         // Capture the same model/guides; shared meshes are retained, not re-tessellated.
-        let line = |l: &SceneLine| SceneLine { points: l.points.clone(), color: l.color, alpha: l.alpha, width: l.width, on_top: l.on_top };
+        let line = |l: &SceneLine| SceneLine {
+            points: l.points.clone(),
+            color: l.color,
+            alpha: l.alpha,
+            width: l.width,
+            on_top: l.on_top,
+            motion_slot: l.motion_slot,
+        };
         let mut scene = Scene {
             background: snapshot.background,
             radius: snapshot.model.bounds.diagonal() + snapshot.camera.half_height() * 2.0,
@@ -236,6 +251,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             closed: m.closed,
             hatch: m.hatch,
             values: m.values.clone(),
+            motion_slot: m.motion_slot,
         }));
         let (rgba, stats) = capturer.rgba_with_stats(&scene, &snapshot.camera, 960, 640)?;
         std::fs::write(&path, solidcraft_viewport::png(960, 640, rgba).ok_or("PNG encoding failed")?)?;
@@ -1079,7 +1095,14 @@ fn grid_axes_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> 
             return Err(format!("{stage}: unexpected effective origin visibility: {}", diagnostic["origin"]["visible"]).into());
         }
         let frame = view.snapshot().ok_or("missing grid-axis scene")?;
-        let line = |l: &SceneLine| SceneLine { points: l.points.clone(), color: l.color, alpha: l.alpha, width: l.width, on_top: l.on_top };
+        let line = |l: &SceneLine| SceneLine {
+            points: l.points.clone(),
+            color: l.color,
+            alpha: l.alpha,
+            width: l.width,
+            on_top: l.on_top,
+            motion_slot: l.motion_slot,
+        };
         let mesh = |m: &SceneMesh| SceneMesh {
             mesh: m.mesh.clone(),
             color: m.color,
@@ -1090,6 +1113,7 @@ fn grid_axes_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> 
             closed: m.closed,
             hatch: m.hatch,
             values: m.values.clone(),
+            motion_slot: m.motion_slot,
         };
         let scene = Scene {
             background: frame.background,
@@ -1194,7 +1218,14 @@ fn origin_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
     let capturer = solidcraft_viewport_gpu::capture::Capturer::headless(solidcraft_gpu::env::policy()?)?;
     let capture = |view: &Viewport, stage: &str| -> Result<(), Box<dyn std::error::Error>> {
         let frame = view.snapshot().ok_or("missing origin scene")?;
-        let line = |l: &SceneLine| SceneLine { points: l.points.clone(), color: l.color, alpha: l.alpha, width: l.width, on_top: l.on_top };
+        let line = |l: &SceneLine| SceneLine {
+            points: l.points.clone(),
+            color: l.color,
+            alpha: l.alpha,
+            width: l.width,
+            on_top: l.on_top,
+            motion_slot: l.motion_slot,
+        };
         let mesh = |m: &SceneMesh| SceneMesh {
             mesh: m.mesh.clone(),
             color: m.color,
@@ -1205,6 +1236,7 @@ fn origin_proof(destination: &str) -> Result<(), Box<dyn std::error::Error>> {
             closed: m.closed,
             hatch: m.hatch,
             values: m.values.clone(),
+            motion_slot: m.motion_slot,
         };
         let scene = Scene {
             background: frame.model.scene.background,

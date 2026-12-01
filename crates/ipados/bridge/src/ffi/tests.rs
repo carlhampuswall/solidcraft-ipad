@@ -661,6 +661,50 @@ fn whole_body_feedback_references_the_original_gpu_block_without_copying_triangl
 }
 
 #[test]
+fn open_surfaces_keep_their_vertices_motion_and_highlights_in_a_mixed_native_block() {
+    use solidcraft_geom::Mesh;
+    use solidcraft_ipados_session::{PreviewScene, WorldPoint};
+    use solidcraft_viewport::{Rgb, Scene, SceneMesh};
+    use solidcraft_viewport_gpu::view::TRI_SIZE;
+
+    let triangle = Arc::new(Mesh { positions: vec![WorldPoint::ZERO, WorldPoint::X, WorldPoint::Y], triangles: vec![[0, 1, 2]], ..Mesh::default() });
+    let tetrahedron = Arc::new(Mesh {
+        positions: vec![WorldPoint::ZERO, WorldPoint::X, WorldPoint::Y, WorldPoint::Z],
+        triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        ..Mesh::default()
+    });
+    let mut glass = SceneMesh::sheet(triangle.clone(), Rgb(0, 0, 255));
+    glass.opacity = 0.5;
+    let mut open = SceneMesh::sheet(triangle, Rgb(0, 255, 0));
+    open.motion_slot = 7;
+    let solid = SceneMesh::solid(tetrahedron, Rgb(255, 0, 0));
+    let source = Arc::new(Scene { meshes: vec![glass, open, solid], ..Scene::default() });
+    let mut model = SessionAdapter::new().snapshot().unwrap();
+    Arc::get_mut(&mut model).unwrap().preview_scene =
+        Some(Arc::new(PreviewScene { scene: source.clone(), names: vec!["Glass".into(), "Sheet".into(), "Solid".into()] }));
+    let mut view = Viewport::default();
+    view.begin_update(1);
+    assert!(view.install(1, model));
+    let mut snapshot = view.snapshot().unwrap();
+    let (gpu, bodies) = crate::renderer::model_geometry(&snapshot, 42).unwrap();
+    let block = &gpu.blocks[0].bytes;
+    assert_eq!(block.vertices.len(), 18 * TRI_SIZE);
+    for (runs, expected) in [(&block.closed, 0..12), (&block.opaque, 0..15), (&block.glass, 15..18)] {
+        assert_eq!(runs.as_slice(), std::slice::from_ref(&expected));
+    }
+    let spans: Vec<_> = block.bodies.iter().map(|body| (body.vertices.clone(), body.motion)).collect();
+    assert_eq!(spans, [(0..12, 0), (12..15, 7), (15..18, 0)]);
+    assert!(gpu.tris.is_empty() && gpu.open_tris.is_empty() && gpu.glass.is_empty());
+
+    snapshot.selected_bodies = vec!["Sheet".into()];
+    snapshot.highlight = source.clone();
+    let highlight = crate::renderer::highlight_geometry(&snapshot, &bodies);
+    assert_eq!(highlight.selected_blocks[0].vertices, 12..15);
+    assert_eq!(highlight.tris.len(), block.vertices.len());
+    assert_eq!(crate::renderer::guide_geometry(&source).trans.len(), block.vertices.len());
+}
+
+#[test]
 fn malformed_engine_command_reports_error_without_stranding_a_valid_viewport() {
     let _serial = isolated_registry();
     let id = sc_session_create();

@@ -66,7 +66,7 @@ impl From<EngineError> for AdapterError {
             EngineError::Other(_) | EngineError::Panel(_) | EngineError::Feature(_) | EngineError::Plugin(_) | EngineError::PluginFailed(_) => {
                 "engine"
             }
-            EngineError::Refused { .. } => "refused",
+            EngineError::Refused { .. } | EngineError::LinkCycle { .. } => "refused",
         };
         Self { code, message: error.to_string() }
     }
