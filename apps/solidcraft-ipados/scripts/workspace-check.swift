@@ -40,8 +40,96 @@ struct WorkspaceChecks {
                     "a restarted diagnostic restored preferences, project recovery or a legacy file from a previous run")
     }
 
+    private static func checkProjectDrive() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("SolidCraft-Drive-Check-" + UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Files", isDirectory: true)
+        let library = ProjectLibrary(root: root.appendingPathComponent("Projects", isDirectory: true))
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let project = try library.reserve(name: "Drive Design")
+        let destination = folder.appendingPathComponent("Drive Design.solidcraft")
+        let recovery = Data("local recovery".utf8)
+        let original = Data("original".utf8)
+        let edited = Data("new edit".utf8)
+        let latest = Data("next one".utf8)
+        let external = Data("external".utf8)
+        try original.write(to: project.file)
+        try recovery.write(to: project.recoveryFile)
+        let sync = ProjectDriveSync(projectFile: project.file)
+        try sync.publish(project.file)
+        try require(!sync.isEnabled && !files.fileExists(atPath: destination.path), "local project was published before opt-in")
+
+        try external.write(to: destination)
+        do {
+            try sync.enable(project, in: folder)
+            throw ProjectLibrary.failure("accepted_drive_collision")
+        } catch {
+            try require(error.localizedDescription == "ui.ipados.projects.drive_name_in_use", "an existing file should block opt-in")
+        }
+        let collisionBytes = try Data(contentsOf: destination)
+        try require(!sync.isEnabled && collisionBytes == external, "opt-in changed an existing Files document")
+        try files.removeItem(at: destination)
+
+        try sync.enable(project, in: folder)
+        let first = try Data(contentsOf: destination)
+        let linkFile = project.file.deletingLastPathComponent().appendingPathComponent(".drive-sync.json")
+        let firstLink = try Data(contentsOf: linkFile)
+        try require(sync.isEnabled && first == original, "opt-in did not publish the saved design")
+        let renamed = try library.rename(project, to: "Renamed Locally")
+        try edited.write(to: renamed.file, options: .atomic)
+        let reopened = ProjectDriveSync(projectFile: renamed.file)
+        try reopened.publish(renamed.file)
+        let second = try Data(contentsOf: destination)
+        let working = try Data(contentsOf: renamed.recoveryFile)
+        try require(second == edited && working == recovery, "a save after rename did not update only the same synced file")
+
+        // Recreate the state after Files accepted the update and the app quit
+        // before recording completion locally.
+        let secondLink = try Data(contentsOf: linkFile)
+        guard var interrupted = try JSONSerialization.jsonObject(with: firstLink) as? [String: Any],
+              let secondState = try JSONSerialization.jsonObject(with: secondLink) as? [String: Any],
+              let publishedRevision = secondState["published"] else {
+            throw ProjectLibrary.failure("missing_drive_receipt")
+        }
+        interrupted["publishing"] = publishedRevision
+        try JSONSerialization.data(withJSONObject: interrupted).write(to: linkFile, options: .atomic)
+        try latest.write(to: renamed.file, options: .atomic)
+        try ProjectDriveSync(projectFile: renamed.file).publish(renamed.file)
+        let resumed = try Data(contentsOf: destination)
+        try require(resumed == latest, "publication did not recover an interrupted update")
+
+        try external.write(to: destination, options: .atomic)
+        do {
+            try reopened.publish(renamed.file)
+            throw ProjectLibrary.failure("accepted_drive_conflict")
+        } catch {
+            try require(error.localizedDescription == "ui.ipados.projects.drive_conflict", "same-size remote edits should block publication")
+        }
+        let remoteConflict = try Data(contentsOf: destination)
+        let localConflict = try Data(contentsOf: renamed.file)
+        try require(remoteConflict == external && localConflict == latest, "publication overwrote a conflicting version")
+
+        try files.removeItem(at: destination)
+        do {
+            try reopened.publish(renamed.file)
+            throw ProjectLibrary.failure("accepted_drive_deletion")
+        } catch {
+            try require(error.localizedDescription == "ui.ipados.projects.drive_conflict", "a removed cloud file should stay removed")
+        }
+        try require(!files.fileExists(atPath: destination.path), "publication recreated a removed cloud file")
+
+        try edited.write(to: destination)
+        try reopened.disable()
+        try original.write(to: renamed.file, options: .atomic)
+        try reopened.publish(renamed.file)
+        let last = try Data(contentsOf: destination)
+        try require(!reopened.isEnabled && last == edited, "disabling publication modified the iCloud Drive file")
+    }
+
     static func main() throws {
         try checkLaunchEnvironment()
+        try checkProjectDrive()
         try require(NativeText.catalogueIDs(for: "zh-Hant-TW").first == "zh-TW" &&
                     NativeText.catalogueIDs(for: "zh-HK").first == "zh-TW" &&
                     NativeText.catalogueIDs(for: "zh-Hans-TW") == ["zh"],

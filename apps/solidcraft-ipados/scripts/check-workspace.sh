@@ -13,6 +13,7 @@ xcrun --sdk macosx swiftc -DDEBUG \
   "$script_dir/../SolidCraft/BrowserSwipeActions.swift" \
   "$script_dir/../SolidCraft/ModellingFormPresentation.swift" \
   "$script_dir/../SolidCraft/ProjectLibrary.swift" \
+  "$script_dir/../SolidCraft/ProjectDriveSync.swift" \
   "$script_dir/workspace-check.swift" \
   -o "$check_dir/workspace-check"
 "$check_dir/workspace-check"

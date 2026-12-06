@@ -40,3 +40,24 @@ independent sort preferences, search scope, folder icons and renaming, moves,
 archive/restore inheritance, persistence, unchanged design/recovery bytes and
 invalid metadata. The unsigned device build checks UIKit integration; it does
 not establish physical-device or touch behaviour.
+
+## Sync a project to iCloud Drive
+
+On iPad, open **Projects**, hold a project row and choose **Sync to iCloud
+Drive…**. Select a folder in iCloud Drive. SolidCraft publishes the saved design
+as a `.solidcraft` file and updates that same file after later saves. The iCloud Drive file keeps its initial
+name if you rename the project on iPad. On iPhone, choose **Open File** and select the file in iCloud Drive. On Mac, open it in
+SolidCraft from Finder or the app’s Open dialog. Use the same Apple Account on
+each device.
+
+The iPad project remains the editing source. If the file in iCloud Drive
+changes, moves or disappears, SolidCraft pauses publication and retains the
+iPad design. Use the project’s **iCloud Drive** menu to retry or stop sync.
+Stopping sync leaves the last published file in the selected folder. To publish
+again after a conflict, stop sync and choose a folder without a file of that name.
+
+Publication uses the system Files picker and a security-scoped folder bookmark.
+The bookmark and publication state live in the local project directory.
+SolidCraft writes only the saved design to the selected folder. iCloud Drive
+handles transfers after the file update, and the project’s recovery file stays
+on the iPad.

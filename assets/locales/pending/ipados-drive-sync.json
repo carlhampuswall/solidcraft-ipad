@@ -1,0 +1,14 @@
+{
+  "en": {
+    "ui.ipados.projects.drive_choose": "Choose a folder in iCloud Drive. SolidCraft will update a .solidcraft file there each time this project is saved on iPad.",
+    "ui.ipados.projects.drive_choose_folder": "Choose Folder",
+    "ui.ipados.projects.drive_conflict": "The iCloud Drive file was changed, moved or deleted. Your iPad copy is safe. Choose a new sync folder to publish it again.",
+    "ui.ipados.projects.drive_disable": "Stop iCloud Drive Sync",
+    "ui.ipados.projects.drive_enable": "Sync to iCloud Drive…",
+    "ui.ipados.projects.drive_name_in_use": "A file with this project name already exists in the selected folder. Choose a different folder.",
+    "ui.ipados.projects.drive_paused": "iCloud Drive sync paused",
+    "ui.ipados.projects.drive_publish": "Update iCloud Drive File",
+    "ui.ipados.projects.drive_title": "iCloud Drive",
+    "ui.ipados.projects.drive_unavailable": "The iCloud Drive file is unavailable. Your project is saved on this iPad. Try again from the project’s menu."
+  }
+}

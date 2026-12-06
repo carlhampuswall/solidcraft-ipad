@@ -747,6 +747,11 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
         let expected = generation
+        session.onDriveSyncIssueChange = { [weak self] id, issue in
+            guard let self, self.session.currentProject?.id == id else { return }
+            self.updateSubtitle()
+            if let issue { UIAccessibility.post(notification: .announcement, argument: issue) }
+        }
         session.onProjectChange = { [weak self] project in
             guard let self else { return }
             self.hasLocalSave = true
@@ -2172,16 +2177,23 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
     }
 
     private func updateSubtitle() {
+        defer {
+            if let issue = session.currentDriveSyncIssue {
+                subtitle.text = [subtitle.text, ProjectText.text("drive_paused")].compactMap { $0 }.joined(separator: " · ")
+                subtitle.accessibilityHint = issue
+            } else {
+                subtitle.accessibilityHint = nil
+            }
+            subtitle.accessibilityLabel = subtitle.text
+        }
         if compactChrome {
             subtitle.text = state?.sketch.map { SketchText.text("draw") + " · " + $0.name } ?? documentStatus
-            subtitle.accessibilityLabel = subtitle.text
             return
         }
         if let assembly = state?.assembly {
             let path = assembly.active_path.isEmpty ? "" : " · " + assembly.active_path.map(String.init).joined(separator: " / ")
             subtitle.text = AssemblyText.text("authoring_context") + ": " + assembly.active_name + path + " · " + documentStatus
         } else { subtitle.text = documentStatus }
-        subtitle.accessibilityLabel = subtitle.text
     }
 
     private func addAssemblyInspector(_ row: WorkspaceRow, assembly: AssemblyRowPresentation) {
@@ -2999,6 +3011,16 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         navigation.preferredContentSize = CGSize(width: 680, height: 720)
         projectsBrowser = browser
         browser.onClose = { [weak browser] in browser?.dismiss(animated: true) }
+        browser.onDriveSync = { [weak self, weak browser] project, change in
+            guard let self, let browser, !browser.driveActionPending else { return }
+            browser.setDriveActionPending(true)
+            self.session.changeDriveSync(change, for: project) { [weak browser] result in
+                guard let browser else { return }
+                browser.setDriveActionPending(false)
+                if case .failure(let error) = result, browser.viewIfLoaded?.window != nil,
+                   browser.presentedViewController == nil { browser.showError(error) }
+            }
+        }
         browser.onOpen = { [weak self, weak browser] project in
             guard let self, let browser else { return }; browser.setBusy(true)
             self.session.openProject(project) { [weak self, weak browser] result in

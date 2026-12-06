@@ -613,6 +613,10 @@ struct ProjectLibrary {
         }
     }
 
+    func project(id: UUID) throws -> ProjectRecord? {
+        try project(in: root.appendingPathComponent(id.uuidString, isDirectory: true))
+    }
+
     private func project(in directory: URL) throws -> ProjectRecord? {
         guard let id = UUID(uuidString: directory.lastPathComponent) else { return nil }
         let info = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])

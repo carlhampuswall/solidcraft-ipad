@@ -7,7 +7,7 @@ enum ProjectText {
 
 /// A native library of design files, independent of the model's component tree.
 /// Callbacks reach the one serial Rust session; the browser owns no CAD state.
-final class ProjectBrowserController: UITableViewController, UISearchResultsUpdating, UITableViewDragDelegate, UITableViewDropDelegate, UIDropInteractionDelegate {
+final class ProjectBrowserController: UITableViewController, UISearchResultsUpdating, UITableViewDragDelegate, UITableViewDropDelegate, UIDropInteractionDelegate, UIDocumentPickerDelegate {
     var onOpen: ((ProjectRecord) -> Void)?
     var onCreate: ((String, ProjectRecord?) -> Void)?
     var onOrganise: ((ProjectLibraryChange) -> Void)?
@@ -18,6 +18,14 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
     var onRename: ((ProjectRecord, String) -> Void)?
     var onDelete: ((ProjectRecord) -> Void)?
     var onClose: (() -> Void)?
+    var onDriveSync: ((ProjectRecord, ProjectDriveChange) -> Void)?
+    private var selectingDriveFolder: ProjectRecord?
+    private(set) var driveActionPending = false
+
+    func setDriveActionPending(_ pending: Bool) {
+        driveActionPending = pending
+        tableView.reloadData()
+    }
     private var projects: [ProjectRecord] = []
     private var projectIDs: Set<UUID> = []
     private var filtered: [ProjectRecord] = []
@@ -241,6 +249,9 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
         content.text = project.name
         content.secondaryText = DateFormatter.localizedString(from: project.modified, dateStyle: .medium, timeStyle: .short)
             + (query.isEmpty ? "" : " · " + location(organisation.placement(project.id).folder))
+        if ProjectDriveSync(projectFile: project.file).isEnabled {
+            content.secondaryText = [content.secondaryText, ProjectText.text("drive_title")].compactMap { $0 }.joined(separator: " · ")
+        }
         content.image = iconImage(organisation.placement(project.id).icon, fallback: .project)
         cell.contentConfiguration = content
         cell.accessoryType = project.id == current ? .checkmark : .disclosureIndicator
@@ -290,10 +301,53 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
                 alert.addAction(UIAlertAction(title: ProjectText.text("delete"), style: .destructive) { [weak self] _ in self?.onDelete?(project) })
                 self.present(alert, animated: true)
             }
-            return UIMenu(children: [insert, rename, self.iconAction(for: .project(project.id)), duplicate, self.moveMenu(project: project.id), archive, delete])
+            return UIMenu(children: [insert, rename, self.iconAction(for: .project(project.id)), duplicate,
+                                     self.moveMenu(project: project.id), archive, self.driveActions(for: project), delete])
         }
         configuration.disableTypeSelectForMenu()
         return configuration
+    }
+
+    private func driveActions(for project: ProjectRecord) -> UIMenuElement {
+        let attributes: UIMenuElement.Attributes = driveActionPending ? .disabled : []
+        if ProjectDriveSync(projectFile: project.file).isEnabled {
+            let publish = UIAction(title: ProjectText.text("drive_publish"), attributes: attributes) { [weak self] _ in
+                self?.onDriveSync?(project, .publish)
+            }
+            let disable = UIAction(title: ProjectText.text("drive_disable"), attributes: attributes) { [weak self] _ in
+                self?.onDriveSync?(project, .disable)
+            }
+            return UIMenu(title: ProjectText.text("drive_title"), children: [publish, disable])
+        }
+        return UIAction(title: ProjectText.text("drive_enable"), attributes: attributes) { [weak self] _ in
+            self?.chooseDriveFolder(for: project)
+        }
+    }
+
+    private func chooseDriveFolder(for project: ProjectRecord) {
+        guard !busy, !driveActionPending, presentedViewController == nil else { return }
+        let alert = UIAlertController(title: ProjectText.text("drive_title"), message: ProjectText.text("drive_choose"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: WorkspaceStyle.text("cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: ProjectText.text("drive_choose_folder"), style: .default) { [weak self] _ in
+            guard let self else { return }
+            self.selectingDriveFolder = project
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
+            picker.delegate = self
+            picker.isModalInPresentation = true
+            self.present(picker, animated: true)
+        })
+        present(alert, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        let project = selectingDriveFolder
+        selectingDriveFolder = nil
+        guard let project, let folder = urls.first else { return }
+        controller.dismiss(animated: true) { [weak self] in self?.onDriveSync?(project, .enable(folder)) }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        selectingDriveFolder = nil
     }
 
     private func endTextEntry() {

@@ -261,6 +261,11 @@ final class NativeSession {
     var onWorkspace: ((WorkspaceState) -> Void)?
     var onCommandWillBegin: ((String) -> Void)?
     var onProjectChange: ((ProjectRecord) -> Void)?
+    var onDriveSyncIssueChange: ((UUID, String?) -> Void)?
+    private var driveSyncIssues: [UUID: String] = [:]
+    // Main-queue state: one upload and at most one follow-up per project.
+    private var drivePublications: [UUID: Bool] = [:]
+    var currentDriveSyncIssue: String? { currentProject.flatMap { driveSyncIssues[$0.id] } }
     private(set) var currentProject: ProjectRecord?
     // Main-thread snapshot for presenting Projects without waiting for CAD work.
     private(set) var cachedProjectContents: ProjectLibraryContents?
@@ -294,6 +299,12 @@ final class NativeSession {
     private let state = BridgeState()
     private let lifecycle = LifecycleGate()
     private var alive = true // main only
+
+    init() {
+        state.onManagedSave = { [weak self] file in
+            DispatchQueue.main.async { self?.scheduleDrivePublication(of: file) }
+        }
+    }
 
     func start(completion: @escaping (Result<String, BridgeError>) -> Void) {
         engine.async { [weak self, state] in
@@ -339,6 +350,9 @@ final class NativeSession {
                 self.cachedProjectContents = contents
                 if case .success(let value) = result {
                     if let project = value.1 { self.selectProject(project) }
+                }
+                if let contents {
+                    self.scheduleDrivePublications(in: contents, except: self.currentProject?.id)
                 }
                 completion(result.map { $0.0 })
                 self.refreshWorkspace()
@@ -500,6 +514,7 @@ final class NativeSession {
         #endif
         onProjectChange?(project)
         monitorProjectReferences()
+        if lifecycle.ticket != nil { scheduleDrivePublication(of: project.file) }
     }
 
     private func monitorProjectReferences() {
@@ -592,7 +607,98 @@ final class NativeSession {
     private static func saveProject(_ state: BridgeState, _ project: ProjectRecord?) throws {
         if let project {
             _ = try state.request(JSONSerialization.data(withJSONObject: ["kind": "save_document", "path": project.file.path]), lane: .engine)
+            state.onManagedSave?(project.file)
         }
+    }
+
+    private func scheduleDrivePublications(in contents: ProjectLibraryContents, except excluded: UUID?) {
+        ProjectDriveSync.queue.async { [weak self] in
+            let files = contents.projects.compactMap { project -> URL? in
+                guard project.id != excluded, ProjectDriveSync(projectFile: project.file).isEnabled else { return nil }
+                return project.file
+            }
+            DispatchQueue.main.async { [weak self] in
+                for file in files { self?.scheduleDrivePublication(of: file) }
+            }
+        }
+    }
+
+    private func scheduleDrivePublication(of file: URL) {
+        let directory = file.deletingLastPathComponent()
+        guard alive, let id = UUID(uuidString: directory.lastPathComponent),
+              ProjectDriveSync(projectFile: file).isEnabled else { return }
+        if drivePublications[id] != nil {
+            drivePublications[id] = true
+            return
+        }
+        drivePublications[id] = false
+        ProjectDriveSync.queue.async { [weak self] in
+            let result = Result {
+                let library = ProjectLibrary(root: directory.deletingLastPathComponent())
+                if let project = try library.project(id: id) {
+                    try ProjectDriveSync(projectFile: project.file).publish(project.file)
+                }
+            }.mapError(Self.driveError)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.alive else { return }
+                self.updateDriveIssue(for: id, result: result)
+                if self.drivePublications.removeValue(forKey: id) == true {
+                    self.scheduleDrivePublication(of: file)
+                }
+            }
+        }
+    }
+
+    func changeDriveSync(_ change: ProjectDriveChange, for requested: ProjectRecord,
+                         completion: @escaping (Result<Void, BridgeError>) -> Void) {
+        projectTask({ state, library, current in
+            guard let project = try library.project(id: requested.id), project.file == requested.file else {
+                throw ProjectLibrary.failure("invalid_project")
+            }
+            if current?.id == project.id, change.savesBeforePublishing {
+                // The explicit action publishes after the local save succeeds.
+                _ = try state.request(JSONSerialization.data(withJSONObject: ["kind": "save_document", "path": project.file.path]), lane: .engine)
+            }
+            return project
+        }, refreshContents: false) { [weak self] result in
+            switch result {
+            case .failure(let error): completion(.failure(error))
+            case .success(let project):
+                ProjectDriveSync.queue.async { [weak self] in
+                    let sync = ProjectDriveSync(projectFile: project.file)
+                    let result = Result {
+                        switch change {
+                        case .enable(let folder): try sync.enable(project, in: folder)
+                        case .publish: try sync.publish(project.file)
+                        case .disable: try sync.disable()
+                        }
+                    }.mapError(Self.driveError)
+                    let issue = sync.isEnabled ? result : .success(())
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.alive else { return }
+                        self.updateDriveIssue(for: project.id, result: issue)
+                        completion(result)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func driveError(_ error: Error) -> BridgeError {
+        let message = error.localizedDescription
+        return BridgeError(code: "project_drive",
+                           message: message.hasPrefix("ui.ipados.projects.drive_") ? message : "ui.ipados.projects.drive_unavailable")
+    }
+
+    private func updateDriveIssue(for id: UUID, result: Result<Void, BridgeError>) {
+        let issue: String?
+        switch result {
+        case .failure(let error): issue = error.message
+        case .success: issue = nil
+        }
+        guard driveSyncIssues[id] != issue else { return }
+        driveSyncIssues[id] = issue
+        onDriveSyncIssueChange?(id, issue)
     }
 
     func listProjects(completion: @escaping (Result<[ProjectRecord], BridgeError>) -> Void) {
@@ -1235,7 +1341,13 @@ final class NativeSession {
         extrusionDelay = ExtrusionDragPreviewDelay()
     }
 
-    func activate() { lifecycle.activate(); publishActivityStatus(); monitorProjectReferences() }
+    func activate() {
+        lifecycle.activate(); publishActivityStatus(); monitorProjectReferences()
+        if let file = currentProject?.file { scheduleDrivePublication(of: file) }
+        if let cachedProjectContents {
+            scheduleDrivePublications(in: cachedProjectContents, except: currentProject?.id)
+        }
+    }
 
     func suspend() {
         referenceTimer?.cancel(); referenceTimer = nil
@@ -1244,7 +1356,20 @@ final class NativeSession {
             // A queued import may still change the document and a project switch
             // may change its path. Resolve both on the engine queue after that work.
             engine.async { [weak self, state] in
-                do { _ = try state.request(Data("{\"kind\":\"save_document\",\"only_if_dirty\":true}".utf8), lane: .engine) }
+                do {
+                    let reply = try state.request(Data("{\"kind\":\"save_document\",\"only_if_dirty\":true}".utf8), lane: .engine)
+                    struct Saved: Decodable {
+                        struct Outcome: Decodable {
+                            struct Value: Decodable { let path: String }
+                            let value: Value?
+                        }
+                        let result: Outcome
+                    }
+                    if let saved = try? JSONDecoder().decode(Saved.self, from: reply),
+                       let path = saved.result.value?.path {
+                        state.onManagedSave?(URL(fileURLWithPath: path))
+                    }
+                }
                 catch {
                     let failure = BridgeState.error(error)
                     DispatchQueue.main.async { [weak self] in if self?.alive == true { self?.onFailure?(failure) } }
@@ -1274,7 +1399,7 @@ final class NativeSession {
         onFailure = nil
         onFrame = nil
         onStatus = nil
-        onWorkspace = nil; onProjectChange = nil; onCommandWillBegin = nil
+        onWorkspace = nil; onProjectChange = nil; onCommandWillBegin = nil; onDriveSyncIssueChange = nil
         onModelDismissed = nil; onModelApplyRequested = nil
         onSketchInput = nil; onSketchAnnotations = nil; onConstraintIndicators = nil; onReferenceLabels = nil; onViewPresentation = nil; onModelValue = nil; onMoveHandles = nil
         // Engine work finishes before the display queue releases the retained layer/handle.
@@ -2164,6 +2289,7 @@ private final class LifecycleGate {
 }
 
 private final class BridgeState {
+    var onManagedSave: ((URL) -> Void)?
     enum Lane { case engine, viewport, surface }
     private let handle: UInt64 = sc_session_create()
     private var layer: CAMetalLayer? // display queue, or lifecycle lock during suspension
