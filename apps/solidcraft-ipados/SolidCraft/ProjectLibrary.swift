@@ -17,9 +17,9 @@ final class ProjectExportFiles {
     let snapshot: URL?
     private var delivered = false
 
-    init(project: ProjectRecord, format: String) throws {
+    init(project: ProjectRecord, format: String, name: String? = nil) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("SolidCraft-Export-" + UUID().uuidString, isDirectory: true)
-        output = directory.appendingPathComponent(project.name).appendingPathExtension(format)
+        output = directory.appendingPathComponent(name ?? project.name).appendingPathExtension(format)
         // Preserve the base directory for relative links in the disposable engine.
         snapshot = format == "solidcraft" ? nil : project.file.deletingLastPathComponent()
             .appendingPathComponent(".Export-" + UUID().uuidString + ".solidcraft")

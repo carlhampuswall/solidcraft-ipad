@@ -123,6 +123,42 @@ struct WorkspaceRow: Decodable {
     let browser: BrowserRowPresentation?
 }
 
+struct BrowserStepShare {
+    let rowID: String
+    let documentID: String
+    let geometryRevision: UInt64
+
+    func resolve(in workspace: WorkspaceState) throws -> (name: String, bodies: [String]) {
+        guard workspace.document_id == documentID, workspace.geometry_revision == geometryRevision,
+              let row = workspace.rows.first(where: { $0.id == rowID }) else {
+            throw BridgeError(code: "stale_selection", message: "ui.ipados.workspace.invalidated")
+        }
+        let bodies: [String]
+        switch row.entity?.type {
+        case "body":
+            bodies = [row.entity?.name].compactMap { $0 }
+        case "occurrence":
+            // The browser projection identifies each placed body and its
+            // ancestors, including collapsed folders and nested occurrences.
+            let children = Dictionary(grouping: workspace.rows, by: \.parent_id)
+            var pending = [row]
+            var seen: Set<String> = []
+            var names: [String] = []
+            while let item = pending.popLast() {
+                guard seen.insert(item.id).inserted else { continue }
+                if item.entity?.type == "body", let name = item.entity?.name { names.append(name) }
+                pending.append(contentsOf: children[item.id] ?? [])
+            }
+            bodies = names
+        default:
+            bodies = []
+        }
+        // An empty list means the entire design to the STEP exporter.
+        guard !bodies.isEmpty else { throw BridgeError(code: "empty_selection", message: "ui.ipados.modelling.no_inputs") }
+        return (row.label, bodies)
+    }
+}
+
 struct BrowserRowPresentation: Decodable {
     struct Command: Decodable {
         let command: String
@@ -699,17 +735,27 @@ final class NativeSession {
         }
     }
 
-    func exportProject(format: String, completion: @escaping (Result<URL, BridgeError>) -> Void) {
+    func exportProject(format: String, browserPart: BrowserStepShare? = nil,
+                       completion: @escaping (Result<URL, BridgeError>) -> Void) {
         projectTask({ state, _, current in
             guard ["solidcraft", "step", "stl", "obj", "3mf"].contains(format) else { throw ProjectLibrary.failure("unsupported_export") }
+            let part = try browserPart.map { target in
+                guard format == "step" else { throw ProjectLibrary.failure("unsupported_export") }
+                let data = try state.request(Data("{\"kind\":\"workspace\"}".utf8), lane: .engine)
+                return try target.resolve(in: JSONDecoder().decode(WorkspaceEnvelope.self, from: data).result)
+            }
             try Self.saveProject(state, current)
             guard let current else { throw ProjectLibrary.failure("invalid_project") }
-            return try ProjectExportFiles(project: current, format: format)
+            let name = part.flatMap {
+                let filename = $0.name.components(separatedBy: CharacterSet(charactersIn: "/:\\")).joined(separator: "-")
+                return try? ProjectLibrary.validName(filename)
+            }
+            return (try ProjectExportFiles(project: current, format: format, name: name), part?.bodies)
         }) { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let error): completion(.failure(error))
-            case .success(let files):
+            case .success(let (files, bodies)):
                 guard let frozen = files.snapshot else { completion(.success(files.deliver())); return }
                 let activity = UUID(); self.commandActivities.insert(activity); self.publishActivityStatus()
                 self.fileExport.async { [weak self] in
@@ -717,7 +763,9 @@ final class NativeSession {
                         let copy = BridgeState()
                         defer { copy.close() }
                         _ = try Self.fileCommand(copy, "doc.open", params: ["path": frozen.path, "read_only": true])
-                        _ = try Self.fileCommand(copy, "file.export", params: ["path": files.output.path, "format": format])
+                        var params: [String: Any] = ["path": files.output.path, "format": format]
+                        if let bodies { params["bodies"] = bodies }
+                        _ = try Self.fileCommand(copy, "file.export", params: params)
                     }.mapError(BridgeState.error)
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.alive else { return }

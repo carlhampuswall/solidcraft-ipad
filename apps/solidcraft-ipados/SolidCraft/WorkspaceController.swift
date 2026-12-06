@@ -1611,6 +1611,14 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
             controller.currentBrowserRow(row.id, document: document, revision: revision)
         }
         var actions: [BrowserActionMenu.Item] = []
+        if let document, let revision, state?.sketch == nil,
+           row.entity?.type == "body" || row.entity?.type == "occurrence" {
+            let part = BrowserStepShare(rowID: row.id, documentID: document, geometryRevision: revision)
+            actions.append(BrowserActionMenu.Item(title: ProjectText.text("share_step"), icon: "export") { [weak self] in
+                guard let self, current(self) != nil, self.state?.sketch == nil else { return }
+                self.exportProject(format: "step", share: true, browserPart: part)
+            })
+        }
         if let id = row.entity?.id, case .number(let sketch) = id,
            state?.modelling?.timeline.first(where: { $0.id == sketch })?.can_reattach == true, state?.sketch == nil {
             actions.append(BrowserActionMenu.Item(title: NativeText.value("ui.ipados.attachment.repair"), icon: "plane") { [weak self] in
@@ -3120,13 +3128,13 @@ final class FoundationController: UIViewController, UITableViewDataSource, UITab
         present(picker, animated: true)
     }
 
-    private func exportProject(format: String, share: Bool = false) {
+    private func exportProject(format: String, share: Bool = false, browserPart: BrowserStepShare? = nil) {
         guard !numericEditing, !modellingEditing, presentedViewController == nil, pending.isEmpty,
               !preparingExport, pendingExport == nil else { return }
         canvas.cancelInput()
         preparingExport = true; updateAvailability()
         let expected = generation
-        session.exportProject(format: format) { [weak self] result in
+        session.exportProject(format: format, browserPart: browserPart) { [weak self] result in
             guard let self, self.generation == expected, self.active else {
                 if case .success(let file) = result { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
                 self?.preparingExport = false
@@ -5518,8 +5526,9 @@ private extension FoundationController {
         }
         func run(_ index: Int) {
             guard !finished else { return }
-            guard index < 3 else { report(); return }
-            let share = index < 2
+            guard index < 4 else { report(); return }
+            let browserShare = index == 3
+            let share = index != 2
             let statusBefore = documentStatus
             let revision = state?.geometry_revision
             if index == 0 {
@@ -5548,13 +5557,23 @@ private extension FoundationController {
                 // Releasing the hold must not open Projects while export runs.
                 hold.phase = .ended; documentHeaderHeld(hold)
                 documentActionsButton.sendActions(for: .touchUpInside)
+            } else if browserShare {
+                guard let row = state?.rows.first(where: { $0.entity?.type == "body" && $0.entity?.name == "Base" }),
+                      let action = browserMenu(row).children.first(where: { $0.title == ProjectText.text("share_step") })?.action else {
+                    report("The Base browser row has no Share STEP action"); return
+                }
+                action()
             } else { exportProject(format: "step", share: share) }
             wait({ !self.preparingExport && self.pendingExport != nil && self.presentedViewController != nil }) {
                 guard let file = self.pendingExport, let controller = self.presentedViewController else { report("Missing export"); return }
                 do {
-                    let data = try Data(contentsOf: file)
-                    if file.lastPathComponent != "STEP Share Check.step" || !String(decoding: data, as: UTF8.self).hasPrefix("ISO-10303-21;") {
+                    let step = try String(contentsOf: file, encoding: .utf8)
+                    let filename = browserShare ? "Base.step" : "STEP Share Check.step"
+                    if file.lastPathComponent != filename || !step.hasPrefix("ISO-10303-21;") {
                         issues.append("Export did not produce a named STEP file")
+                    }
+                    if browserShare && (step.components(separatedBy: "MANIFOLD_SOLID_BREP(").count != 2 || step.contains("'Post'")) {
+                        issues.append("Browser sharing exported geometry outside the Base body")
                     }
                 } catch { report(error.localizedDescription); return }
                 if self.state?.geometry_revision != revision { issues.append("Export changed geometry") }
@@ -5567,7 +5586,7 @@ private extension FoundationController {
                           source.window != nil, !source.isHidden else { report("Share sheet is missing its visible iPad anchor"); return }
                 } else if !(controller is UIDocumentPickerViewController) { report("Export no longer opens Files"); return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                    capture(index == 0 ? "sheet" : index == 1 ? "repeat" : "files")
+                    capture(["sheet", "repeat", "files", "browser-body"][index])
                     let completion = (controller as? UIActivityViewController)?.completionWithItemsHandler
                     // UIKit reports cancellation during programmatic dismissal.
                     // Keep that real callback for the first run; isolate the
