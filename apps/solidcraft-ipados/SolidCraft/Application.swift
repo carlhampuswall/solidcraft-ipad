@@ -13,7 +13,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
-    private var controller: FoundationController?
+    private var controller: (UIViewController & NativeSceneController)?
 
     func scene(
         _ scene: UIScene,
@@ -21,7 +21,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         options connectionOptions: UIScene.ConnectionOptions
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
-        let controller = FoundationController()
+        let controller: UIViewController & NativeSceneController
+        if windowScene.traitCollection.userInterfaceIdiom == .phone {
+            controller = FileViewerController()
+        } else {
+            controller = FoundationController()
+        }
         let window = UIWindow(windowScene: windowScene)
         window.frame = windowScene.coordinateSpace.bounds
         window.rootViewController = controller
@@ -57,3 +62,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window = nil
     }
 }
+
+@MainActor
+protocol NativeSceneController: AnyObject {
+    func activate()
+    func suspend()
+    func shutdown()
+}
+
+extension FoundationController: NativeSceneController {}

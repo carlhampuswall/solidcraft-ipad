@@ -8,10 +8,12 @@ enum ProjectText {
 /// A native library of design files, independent of the model's component tree.
 /// Callbacks reach the one serial Rust session; the browser owns no CAD state.
 final class ProjectBrowserController: UITableViewController, UISearchResultsUpdating, UITableViewDragDelegate, UITableViewDropDelegate, UIDropInteractionDelegate, UIDocumentPickerDelegate {
+    private let viewer: Bool
     var onOpen: ((ProjectRecord) -> Void)?
     var onCreate: ((String, ProjectRecord?) -> Void)?
     var onOrganise: ((ProjectLibraryChange) -> Void)?
     var onImport: (() -> Void)?
+    var onOpenFile: (() -> Void)?
     var onInsert: ((ProjectRecord) -> Void)?
     var onExport: ((String) -> Void)?
     var onShare: (() -> Void)?
@@ -54,13 +56,20 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
         let item: ProjectLibraryItem
     }
 
-    init() { super.init(style: .insetGrouped) }
-    required init?(coder: NSCoder) { super.init(coder: coder) }
+    init(viewer: Bool = false) {
+        self.viewer = viewer
+        super.init(style: .insetGrouped)
+    }
+
+    required init?(coder: NSCoder) {
+        viewer = false
+        super.init(coder: coder)
+    }
 
 #if DEBUG
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if !checkedDragging, ProcessInfo.processInfo.arguments.contains("--project-drag-check") {
+        if !viewer, !checkedDragging, ProcessInfo.processInfo.arguments.contains("--project-drag-check") {
             checkedDragging = true
             checkDraggingOnDevice()
         }
@@ -71,9 +80,14 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
         super.viewDidLoad()
         view.backgroundColor = WorkspaceStyle.background
         tableView.accessibilityIdentifier = "project-browser"
-        tableView.dragDelegate = self
-        tableView.dropDelegate = self
-        tableView.dragInteractionEnabled = true
+        if viewer {
+            let open = UIBarButtonItem(title: NativeText.value("ui.ipados.viewer.open_file"), style: .plain, target: self, action: #selector(openFile))
+            toolbarItems = [open]
+        } else {
+            tableView.dragDelegate = self
+            tableView.dropDelegate = self
+            tableView.dragInteractionEnabled = true
+        }
         tableView.keyboardDismissMode = .onDrag
         parentDropLabel.font = .preferredFont(forTextStyle: .body)
         parentDropLabel.adjustsFontForContentSizeCategory = true
@@ -84,30 +98,35 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
         parentDropView.isAccessibilityElement = true
         parentDropView.addSubview(parentDropLabel)
         parentDropView.addInteraction(UIDropInteraction(delegate: self))
-        navigationItem.rightBarButtonItems = [
-            UIBarButtonItem(title: ProjectText.text("new"), style: .plain, target: self, action: #selector(newProject)),
-            UIBarButtonItem(title: ProjectText.text("import"), style: .plain, target: self, action: #selector(importFile)),
-            menuBarItem("organise", button: organiseButton)
-        ]
-        navigationItem.rightBarButtonItems?.first?.accessibilityIdentifier = "project-new"
-        navigationItem.rightBarButtonItems?[1].accessibilityIdentifier = "project-import"
+        let importItem = UIBarButtonItem(title: ProjectText.text("import"), style: .plain, target: self, action: #selector(importFile))
+        importItem.accessibilityIdentifier = "project-import"
+        let organisationItem = menuBarItem("organise", button: organiseButton)
+        if viewer {
+            navigationItem.rightBarButtonItems = [importItem, organisationItem]
+        } else {
+            let newItem = UIBarButtonItem(title: ProjectText.text("new"), style: .plain, target: self, action: #selector(newProject))
+            newItem.accessibilityIdentifier = "project-new"
+            navigationItem.rightBarButtonItems = [newItem, importItem, organisationItem]
+        }
         updateActionImages()
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]) { (browser: ProjectBrowserController, _: UITraitCollection) in
             browser.updateActionImages()
             browser.tableView.reloadData()
         }
-        let export = menuBarItem("export", button: exportButton)
-        let formats = ["step", "solidcraft", "stl", "obj", "3mf"].map { format in
-            UIAction(title: ProjectText.text("export_" + (format == "solidcraft" ? "native" : format))) { [weak self] _ in
-                guard let self, !self.busy, self.current != nil else { return }
-                self.onExport?(format)
+        if !viewer {
+            let export = menuBarItem("export", button: exportButton)
+            let formats = ["step", "solidcraft", "stl", "obj", "3mf"].map { format in
+                UIAction(title: ProjectText.text("export_" + (format == "solidcraft" ? "native" : format))) { [weak self] _ in
+                    guard let self, !self.busy, self.current != nil else { return }
+                    self.onExport?(format)
+                }
             }
+            exportButton.menu = UIMenu(children: formats)
+            export.menuRepresentation = UIMenu(title: ProjectText.text("export"), children: formats)
+            let share = UIBarButtonItem(title: ProjectText.text("share_step"), style: .plain, target: self, action: #selector(shareFile))
+            share.accessibilityIdentifier = "project-share"
+            toolbarItems = [export, UIBarButtonItem(systemItem: .flexibleSpace), share]
         }
-        exportButton.menu = UIMenu(children: formats)
-        export.menuRepresentation = UIMenu(title: ProjectText.text("export"), children: formats)
-        let share = UIBarButtonItem(title: ProjectText.text("share_step"), style: .plain, target: self, action: #selector(shareFile))
-        share.accessibilityIdentifier = "project-share"
-        toolbarItems = [export, UIBarButtonItem(systemItem: .flexibleSpace), share]
         navigationController?.setToolbarHidden(false, animated: false)
         search.searchResultsUpdater = self
         search.obscuresBackgroundDuringPresentation = false
@@ -161,11 +180,11 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
     }
 
     private func updateActions() {
-        tableView.dragInteractionEnabled = !busy && !showingArchive
+        tableView.dragInteractionEnabled = !viewer && !busy && !showingArchive
         navigationItem.leftBarButtonItems?.forEach { $0.isEnabled = !busy }
         navigationItem.rightBarButtonItems?.forEach { $0.isEnabled = !busy }
         navigationItem.rightBarButtonItems?.first?.isEnabled = !busy && !showingArchive
-        toolbarItems?.forEach { $0.isEnabled = !busy && current != nil }
+        toolbarItems?.forEach { $0.isEnabled = !busy && (viewer || current != nil) }
         organiseButton.isEnabled = !busy
         exportButton.isEnabled = !busy && current != nil
     }
@@ -199,7 +218,7 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
     private var parentDestination: UUID? { organisation.folder(folder)?.parent }
 
     private func updateParentDropTarget() {
-        guard !showingArchive, folder != nil || !query.isEmpty else {
+        guard !viewer, !showingArchive, folder != nil || !query.isEmpty else {
             if tableView.tableHeaderView != nil { tableView.tableHeaderView = nil }
             return
         }
@@ -225,7 +244,7 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
     }
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard section == 1, let project = projects.first(where: { $0.id == current }) else { return nil }
+        guard !viewer, section == 1, let project = projects.first(where: { $0.id == current }) else { return nil }
         return ProjectText.text("current_actions").replacingOccurrences(of: "{name}", with: project.name)
     }
 
@@ -274,7 +293,7 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
     }
 
     override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        guard !busy else { return nil }
+        guard !viewer, !busy else { return nil }
         endTextEntry()
         if indexPath.section == 0 {
             guard folders.indices.contains(indexPath.row) else { return nil }
@@ -442,7 +461,7 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) { parentDropView.backgroundColor = .clear }
 
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard !busy else { return nil }
+        guard !viewer, !busy else { return nil }
         if indexPath.section == 0 {
             guard folders.indices.contains(indexPath.row) else { return nil }
             let id = folders[indexPath.row].id
@@ -474,6 +493,7 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
     @objc private func close() { onClose?() }
     @objc private func newProject() { guard !showingArchive else { return }; askName(copying: nil) }
     @objc private func importFile() { guard !busy else { return }; onImport?() }
+    @objc private func openFile() { guard !busy else { return }; onOpenFile?() }
     @objc private func shareFile() { guard !busy, current != nil else { return }; onShare?() }
 
     private func location(_ folder: UUID?) -> String {
@@ -486,8 +506,8 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
     }
 
     private func updateActionImages() {
-        for (index, key) in ["new", "import"].enumerated() {
-            guard let button = navigationItem.rightBarButtonItems?[index] else { continue }
+        for key in ["new", "import"] {
+            guard let button = navigationItem.rightBarButtonItems?.first(where: { $0.accessibilityIdentifier == "project-" + key }) else { continue }
             let image = WorkspaceIcon.image(key, traits: traitCollection)
             button.image = image
             button.title = image == nil ? ProjectText.text(key) : nil
@@ -509,19 +529,21 @@ final class ProjectBrowserController: UITableViewController, UISearchResultsUpda
             back.accessibilityIdentifier = "project-folder-back"
             navigationItem.leftBarButtonItems = [back, close]
         } else { navigationItem.leftBarButtonItems = [close] }
-        let sort = organisation.sort(folder: folder, archive: showingArchive)
-        let sortMenu = UIMenu(title: ProjectText.text("sort"), children: ProjectSort.allCases.map { value in
-            UIAction(title: ProjectText.text("sort_" + value.rawValue), state: sort == value ? .on : .off) { [weak self] _ in
-                guard let self else { return }
-                self.change(.sort(value, folder: self.folder, archive: self.showingArchive))
+        var actions: [UIMenuElement] = []
+        if !viewer {
+            let sort = organisation.sort(folder: folder, archive: showingArchive)
+            actions.append(UIMenu(title: ProjectText.text("sort"), children: ProjectSort.allCases.map { value in
+                UIAction(title: ProjectText.text("sort_" + value.rawValue), state: sort == value ? .on : .off) { [weak self] _ in
+                    guard let self else { return }
+                    self.change(.sort(value, folder: self.folder, archive: self.showingArchive))
+                }
+            }))
+            if !showingArchive {
+                actions.append(UIAction(title: ProjectText.text("new_folder")) { [weak self] _ in self?.askFolderName() })
             }
-        })
-        var actions: [UIMenuElement] = [sortMenu]
-        if !showingArchive {
-            actions.append(UIAction(title: ProjectText.text("new_folder")) { [weak self] _ in self?.askFolderName() })
-        }
-        if let currentFolder = organisation.folder(folder) {
-            actions.append(folderMenu(currentFolder))
+            if let currentFolder = organisation.folder(folder) {
+                actions.append(folderMenu(currentFolder))
+            }
         }
         actions.append(UIAction(title: ProjectText.text(showingArchive ? "show_projects" : "show_archive")) { [weak self] _ in
             guard let self, !self.busy else { return }

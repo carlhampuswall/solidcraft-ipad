@@ -1,0 +1,29 @@
+{
+  "ar": {
+    "ui.ipados.viewer.open_file": "فتح ملف"
+  },
+  "de": {
+    "ui.ipados.viewer.open_file": "Datei öffnen"
+  },
+  "en": {
+    "ui.ipados.viewer.open_file": "Open File"
+  },
+  "he": {
+    "ui.ipados.viewer.open_file": "פתיחת קובץ"
+  },
+  "ja": {
+    "ui.ipados.viewer.open_file": "ファイルを開く"
+  },
+  "ko": {
+    "ui.ipados.viewer.open_file": "파일 열기"
+  },
+  "sv": {
+    "ui.ipados.viewer.open_file": "Öppna fil"
+  },
+  "vi": {
+    "ui.ipados.viewer.open_file": "Mở tệp"
+  },
+  "zh": {
+    "ui.ipados.viewer.open_file": "打开文件"
+  }
+}

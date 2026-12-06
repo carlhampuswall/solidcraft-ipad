@@ -1,7 +1,15 @@
-# SolidCraft for iPadOS
+# SolidCraft for iPad and iPhone
 
 Native UIKit lifecycle and Metal-layer host for the shared SolidCraft Rust engine.
-The application target is iPad only, with an iPadOS 17.0 deployment target.
+The application targets iPad and iPhone with a minimum OS version of 17.0.
+On iPhone, **Projects** opens the SolidCraft library. Use **Open File** to
+preview a SolidCraft (.solidcraft or .sc), STEP, STL, OBJ or 3MF file from Files.
+Use **Import file** in Projects to keep a local SolidCraft copy. Open **Model**
+to search and expand the model tree or select an item in the viewport. The
+**View** control offers standard orientations and **Fit model** frames the design.
+Drag to orbit, use two fingers to pan and pinch to zoom.
+Assemblies that depend on neighbouring files may show only the geometry stored
+in the opened file. The editing workspace is available on iPad.
 
 The app icon references the original SolidCraft Icon Composer project in
 `assets/icons/app/macos/source/SolidCraft.icon`. Xcode compiles that shared source
