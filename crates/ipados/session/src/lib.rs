@@ -61,6 +61,7 @@ impl From<EngineError> for AdapterError {
             EngineError::UnknownCommand(_) => "unknown_command",
             EngineError::Disabled(_, _) => "disabled",
             EngineError::BadParams { .. } => "bad_params",
+            EngineError::FileChangedOnDisk(_) => "file_changed_on_disk",
             EngineError::Cancelled(_) => "cancelled",
             EngineError::Internal(_, _) => "internal",
             EngineError::Other(_) | EngineError::Panel(_) | EngineError::Feature(_) | EngineError::Plugin(_) | EngineError::PluginFailed(_) => {

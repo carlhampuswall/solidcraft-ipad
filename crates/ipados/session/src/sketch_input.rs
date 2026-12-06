@@ -1153,7 +1153,7 @@ impl Viewport {
             let frame = solidcraft_engine::sketch::dim_frame(sk, kind)?;
             let layout = solidcraft_engine::sketch::dim_layout(&frame, text, unit, Vec2::ZERO);
             let position = crate::picking::project(self.vp(), snapshot.plane.to_world(layout.text), self.metrics.pixels())?;
-            let value = solidcraft_engine::sketch::measure_dimension(sk, kind)?;
+            let value = crate::sketching::displayed_dimension(sk, kind, driven)?;
             Some(
                 json!({"id":id,"points":[position[0]/self.metrics.scale+self.metrics.origin_points[0],position[1]/self.metrics.scale+self.metrics.origin_points[1]],
                 "value":if kind.is_angle(){value.to_degrees()}else{value},"units":if kind.is_angle(){"deg"}else{"mm"},"driven":driven,

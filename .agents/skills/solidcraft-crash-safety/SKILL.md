@@ -5,7 +5,7 @@ description: "Use when writing or reviewing non-test Rust in SolidCraft, handlin
 
 # Never crash
 
-People trust SolidCraft with their designs. This outranks feature work.
+Protecting designs outranks feature work.
 
 ## In non-test code
 - No `unwrap()`, `expect()`, `panic!`, `unreachable!`, `todo!` or `unimplemented!`. Every production crate root carries `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]`; `cargo xtask ci` runs clippy with `-D warnings`.
@@ -15,7 +15,7 @@ People trust SolidCraft with their designs. This outranks feature work.
   - iPad fork: `crates/ipados/bridge/src/ffi.rs` (C ABI buffers and CAMetalLayer); see `crates/ipados/AGENTS.md`.
 - Errors are `Result<T, E>` through the crate's error type and `?`. An unfinished feature returns an error ("not supported yet: ..."); it never panics.
 - Input-derived numbers are hostile (command parameters, design files, control-channel input): `get()` not `[i]`, finite checks, caps on sizes and loop counts.
-- Everything that calls `solidcore` is caught in `crates/smlib` and becomes `Error::Internal`. Only `crates/smlib` may use `solidcore`.
+- Kernel calls run under `solidcraft_kernel::guard` (`crates/kernel`), which turns a panic into an internal error. Only `crates/kernel` uses `solidcore` beyond `solidcore-record`.
 - Last resort: `Session::execute` runs every command under `catch_unwind`; an escaped panic restores the design and reports `EngineError::Internal`. Do not rely on it.
 - Files are written with `crates/io/src/safe_write.rs` (temporary file, flush, one rename), so a crash leaves the old file or the new one.
 

@@ -10,6 +10,16 @@ use solidcraft_engine::{
 use crate::SessionAdapter;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) fn displayed_dimension(sketch: &Sketch, kind: &ConstraintKind, driven: bool) -> Option<f64> {
+    // Freeform and topology-changing offsets have a driving gap but no solver measurement.
+    if let ConstraintKind::OffsetDistance { output, .. } = kind
+        && !driven
+    {
+        return sketch.offset_distance(output).filter(|value| value.is_finite()).map(f64::abs);
+    }
+    measure_dimension(sketch, kind)
+}
+
 pub(crate) struct RectangleMeasurement {
     pub center: Vec2,
     pub preferred: bool,
@@ -211,8 +221,7 @@ impl SessionAdapter {
                 row["dimension"] = json!(c.kind.is_dimension());
                 row["driven"] = json!(c.driven);
                 row["units"] = json!(if c.kind.is_angle() { "deg" } else { "mm" });
-                row["value"] =
-                    json!(solidcraft_engine::sketch::measure_dimension(sk, &c.kind).map(|n| if c.kind.is_angle() { n.to_degrees() } else { n }));
+                row["value"] = json!(displayed_dimension(sk, &c.kind, c.driven).map(|n| if c.kind.is_angle() { n.to_degrees() } else { n }));
                 let (points, curves) = c.kind.indices();
                 let entities: Vec<_> = points
                     .iter()

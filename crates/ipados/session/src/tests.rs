@@ -794,6 +794,32 @@ fn projects_failed_native_insertions_preserve_objects_active_component_and_histo
 }
 
 #[test]
+fn projects_save_keeps_external_changes_and_the_last_working_recovery() {
+    let directory = std::env::temp_dir().join(format!("solidcraft-project-external-edit-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("Bracket.solidcraft");
+    let recovery = directory.join("Bracket.solidcraft.recovery");
+    let mut adapter = SessionAdapter::new();
+    adapter.execute("solid.box", json!({"length":2,"width":3,"height":4})).unwrap();
+    adapter.execute("file.save_as", json!({"path":path})).unwrap();
+    let working = std::fs::read(&recovery).unwrap();
+
+    let mut external = Session::default();
+    external.execute("doc.open", &json!({"path":path})).unwrap();
+    external.execute("solid.sphere", &json!({"diameter":4})).unwrap();
+    external.execute("file.save", &json!({})).unwrap();
+    let incoming = std::fs::read(&path).unwrap();
+
+    adapter.execute("parameters.add", json!({"name":"Revision","expression":"2"})).unwrap();
+    let error = adapter.execute("file.save", json!({})).unwrap_err();
+    assert_eq!(error.code, "file_changed_on_disk");
+    assert!(adapter.is_dirty());
+    assert_eq!(std::fs::read(&path).unwrap(), incoming);
+    assert_eq!(std::fs::read(&recovery).unwrap(), working);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn projects_recovery_keeps_the_last_cold_reopenable_save_during_sketch_edits() {
     let directory = std::env::temp_dir().join(format!("solidcraft-project-recovery-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
@@ -6641,6 +6667,21 @@ fn sketch_offset_round_curve_drag_cancel_and_zero_distance_leave_history_untouch
 }
 
 #[test]
+fn sketch_offset_spline_keeps_its_driving_gap_annotation() {
+    let (mut engine, mut view) = sketch_input_fixture(json!("XY"), "select");
+    let source = engine.execute("sketch.spline.fit_point", json!({"points":[[0,0],[10,5],[20,0],[30,5]],"connect":false})).unwrap();
+    engine.execute("sketch.offset", json!({"curves":source.value["curves"],"distance":1,"side":[10,0]})).unwrap();
+    view.begin_update(2);
+    view.install(2, engine.snapshot().unwrap());
+    let sketch = engine.sketch_snapshot().unwrap().sketch;
+    let dimension = sketch.constraints.iter().find(|c| matches!(c.kind, solidcraft_engine::sketch::ConstraintKind::OffsetDistance { .. })).unwrap();
+    let annotations = view.sketch_annotations();
+    let annotation = annotations.as_array().unwrap().iter().find(|a| a["id"] == dimension.id).unwrap();
+    assert_eq!(annotation["value"], 1.0);
+    assert_eq!(annotation["driven"], false);
+}
+
+#[test]
 fn sketch_offset_gap_annotation_reopens_its_driving_expression_with_preview_and_history() {
     for plane in ["XY", "XZ", "YZ"] {
         for shape in ["line", "rectangle", "circle"] {
@@ -11601,15 +11642,24 @@ fn assembly_floating_suppressed_and_unchanged_drives_report_actual_no_motion_rea
     let status = adapter.execute("joint.list", json!({})).unwrap().value;
     assert!(!status["floating"].as_array().unwrap().is_empty());
     assembly_accept(&mut adapter, "joint.edit", json!({"joint":joint,"suppressed":true}), &[]);
+    let history = adapter.session.undo.len();
     let edit = adapter.begin_model(806, Some("joint.drive"), None, &[]).unwrap();
     let prepared = adapter.prepare_model(&edit, json!({"joint":joint,"value":"30 deg"}), true).unwrap();
     assert_eq!(prepared.reply["moved"], false);
     assert!(prepared.reply["reason"].as_str().unwrap().contains("suppressed"));
     assert!(prepared.feedback.iter().any(|message| message.contains("suppressed")));
+    assert!((prepared.reply["requested"][0]["value"].as_f64().unwrap() - 30.0).abs() < 1e-9);
+    assert!((prepared.reply["values"][0]["value"].as_f64().unwrap() - 45.0).abs() < 1e-9);
     adapter.accept_model(&edit, prepared).unwrap();
+    assert_eq!(adapter.session.undo.len(), history, "driving a suppressed joint adds no step");
     assert!(assembly_marker(&adapter, &[arm], marker).dist(initial) < 1e-8);
     adapter.execute("edit.undo", json!({})).unwrap();
-    assert!(assembly_marker(&adapter, &[arm], marker).dist(initial) < 1e-8);
+    // Undo restores the active hinge. Its floating group now solves at the stored 45°,
+    // keeping side A at its origin and turning the 100 mm marker about Z (#26373).
+    assert!(!adapter.session.doc.assembly.joints.iter().find(|candidate| candidate.id == joint).unwrap().suppressed);
+    let diagonal = marker.x * std::f64::consts::FRAC_1_SQRT_2;
+    let solved = assembly_marker(&adapter, &[arm], marker);
+    assert!(solved.dist(Vec3::new(diagonal, diagonal, 0.0)) < 1e-8, "{solved:?}");
     adapter.execute("edit.redo", json!({})).unwrap();
     let loaded = modelling_roundtrip(&adapter);
     assert!(loaded.session.doc.assembly.joints.iter().find(|candidate| candidate.id == joint).unwrap().suppressed);
